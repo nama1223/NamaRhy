@@ -205,9 +205,9 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
     <!-- デバッグパネル（開発用・本番では非表示） -->
     <div id="dbgPanel">
       <h3>🔬 検出デバッグ</h3>
-      <div class="dbg-row"><span class="dbg-label">RMS（fast）</span><span class="dbg-val" id="dbgRms">--</span></div>
+      <div class="dbg-row"><span class="dbg-label">音量（20ms包絡）</span><span class="dbg-val" id="dbgRms">--</span></div>
       <div class="dbg-meter"><div class="dbg-meter-bar" id="dbgRmsBar"></div><div class="dbg-thr" id="dbgRmsThr"></div></div>
-      <div class="dbg-row"><span class="dbg-label">RiseScaled / Spike</span><span class="dbg-val" id="dbgDelta">--</span></div>
+      <div class="dbg-row"><span class="dbg-label">ディップ深さ（谷）</span><span class="dbg-val" id="dbgDelta">--</span></div>
       <div class="dbg-meter"><div class="dbg-meter-bar" id="dbgDeltaBar" style="background:linear-gradient(90deg,#10b6c9,#16a34a)"></div><div class="dbg-thr" id="dbgDeltaThr"></div></div>
       <div class="dbg-row"><span class="dbg-label">状態</span><span class="dbg-val" id="dbgState">--</span></div>
       <div class="dbg-row"><span class="dbg-label">検出イベント数</span><span class="dbg-val" id="dbgEvCount">0</span></div>
@@ -307,51 +307,32 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
 </main>
 <div class="toast" id="toast"></div>
 
-<!-- AudioWorklet: 3段階平滑化でタンギングのディップ回復を検出 -->
+<!-- AudioWorklet: 20ms窓の音量包絡を計算し、タンギングの谷検出へ渡す -->
 <script id="worklet" type="text/worklet">
 class RMSProc extends AudioWorkletProcessor{
   constructor(){
     super();
-    this._inst = 0;   // 瞬時（α=0.70）：タンギングの谷をリアルタイムで追う
-    this._fast = 0;   // 短期（α=0.15）：音符単位の音量
-    this._slow = 0;   // 長期（α=0.02）：背景・持続レベル
-    this._prevInst = 0;
+    // 直近20ms分の二乗和を保持し、128サンプルごとに包絡（RMS）を1つ出す
+    this._win = Math.max(128, Math.round(sampleRate * 0.020));
+    this._ring = new Float32Array(this._win);
+    this._pos = 0;
+    this._sum = 0;
+    this._count = 0;
   }
   process(inputs){
     const inp=inputs[0];
     if(inp && inp[0]){
       const ch=inp[0];
-      let s=0; for(let i=0;i<ch.length;i++) s+=ch[i]*ch[i];
-      const rms=Math.sqrt(s/ch.length);
-
-      this._inst = 0.70*rms + 0.30*this._inst;
-      this._fast = 0.15*rms + 0.85*this._fast;
-      this._slow = 0.02*rms + 0.98*this._slow;
-
-      // rise: 前フレームからの瞬時上昇量（正のみ）
-      const rise = Math.max(0, this._inst - this._prevInst);
-      this._prevInst = this._inst;
-
-      // spike: instantがfastを超えた量（立ち上がり検出・無音→発音）
-      const spike = Math.max(0, this._inst - this._fast * 1.1);
-
-      // dipRecover: fastがslowの一定割合以上かつinstが前フレームより上昇
-      // → 持続音中のタンギングディップからの回復を検出
-      // fast/slow比が小さいほど「今は相対的に静か」= ディップ中
-      const ratio = this._slow > 0.001 ? this._fast / this._slow : 1;
-      // riseScaled: slowを基準にした相対的な上昇量
-      const riseScaled = this._slow > 0.001 ? rise / this._slow : 0;
-
-      this.port.postMessage({
-        t: currentTime,
-        rms:  this._fast,
-        inst: this._inst,
-        slow: this._slow,
-        spike,
-        rise,
-        riseScaled,
-        ratio
-      });
+      for(let i=0;i<ch.length;i++){
+        const x=ch[i];
+        const old=this._ring[this._pos];
+        this._sum += x*x - old*old;
+        this._ring[this._pos]=x;
+        this._pos = (this._pos+1)%this._win;
+        if(this._count<this._win) this._count++;
+      }
+      const env=Math.sqrt(Math.max(0,this._sum)/this._count);
+      this.port.postMessage({t: currentTime, env});
     }
     return true;
   }
@@ -476,6 +457,30 @@ function pickCell(pool,cx){
   for(let i=0;i<pool.length;i++){ r-=w[i]; if(r<=0){pick=pool[i];break;} }
   return pick;
 }
+/* 16分音符（d=0.25・休符でない）が時間的に連続して4つ以上並ぶ箇所があるか
+   （ダブルタンギングが続く出題を避けるための検査） */
+function hasLong16Run(notes){
+  let run=0, prevEnd=null;
+  for(const n of notes){
+    const is16=!n.rest && Math.abs(n.d-0.25)<1e-9;
+    const contig=prevEnd!==null && Math.abs(n.b-prevEnd)<1e-9;
+    run = is16 ? (contig? run+1 : 1) : 0;
+    if(run>=4) return true;
+    prevEnd=n.b+n.d;
+  }
+  return false;
+}
+/* どうしても避けられなかった場合の最終手当て：4つ目以降を同長の休符に変える */
+function cap16Runs(notes){
+  let run=0, prevEnd=null;
+  for(const n of notes){
+    const is16=!n.rest && Math.abs(n.d-0.25)<1e-9;
+    const contig=prevEnd!==null && Math.abs(n.b-prevEnd)<1e-9;
+    run = is16 ? (contig? run+1 : 1) : 0;
+    if(is16 && run>=4){ n.rest=true; run=0; }
+    prevEnd=n.b+n.d;
+  }
+}
 function genRhythm(level){
   const mk=meterForLevel(level), meter=METERS[mk], groups=meter.groups, totalQ=groups.reduce((a,b)=>a+b,0);
   const cx=tierFor(level), measures=measuresFor(level), bpm=dispBpm(level);
@@ -503,8 +508,9 @@ function genRhythm(level){
         }
       }
     }
-    if(onset>=Math.max(3,Math.round(measures*totalQ*0.4))) break;
+    if(onset>=Math.max(3,Math.round(measures*totalQ*0.4)) && !hasLong16Run(notes)) break;
   }
+  if(hasLong16Run(notes)) cap16Runs(notes);
   return {notes,bpm,meter,groups,totalQ,measures,level,sig:mk,id:hash(notes,bpm)};
 }
 genRhythm._tg=0;
@@ -695,22 +701,23 @@ function renderScore(rhythm, results){
    ========================================================================= */
 const AU={ctx:null,master:null,node:null,analyser:null,stream:null,src:null,mute:null,useWorklet:false,rafAnal:0,wlLoaded:false};
 /* ---------- 楽器プリセット ----------
-   spikeThresh   : 無音→発音の検出閾値（spike = inst - fast*1.1）
-   riseThresh    : HOLD中タンギング検出の相対上昇閾値（riseScaled = rise/slow）
-   minRms        : 発音と認めるfastRMSの最低水準
-   threshOff     : 消音判定（fastRMSがこれを下回ったらinNote解除）
+   minRms        : 発音と認める音量（20ms包絡）の最低水準
+   threshOff     : 消音判定（包絡がこれを下回ったら発音終了）
+   dipDepth      : タンギングと認める谷の深さ（直前の山からの低下率）
+   dipRecover    : 谷からの回復率（これを超えたら次の音の頭とする）
    minIOI        : 最短発音間隔(秒)
    peakWin       : ピーク探索ウィンドウ(秒)
+   spikeThresh / riseThresh : 旧方式の名残（詳細キャリブレーションの表示互換用）
 */
 const INSTR_PRESETS={
-  generic:  { spikeThresh:0.015, riseThresh:0.25, minRms:0.015, threshOff:0.008, minIOI:0.060, peakWin:0.12 },
-  brass:    { spikeThresh:0.010, riseThresh:0.18, minRms:0.012, threshOff:0.006, minIOI:0.055, peakWin:0.12 },
-  woodwind: { spikeThresh:0.015, riseThresh:0.25, minRms:0.015, threshOff:0.008, minIOI:0.050, peakWin:0.10 },
-  reed:     { spikeThresh:0.012, riseThresh:0.20, minRms:0.013, threshOff:0.007, minIOI:0.050, peakWin:0.10 },
-  string:   { spikeThresh:0.018, riseThresh:0.28, minRms:0.016, threshOff:0.008, minIOI:0.045, peakWin:0.09 },
-  piano:    { spikeThresh:0.020, riseThresh:0.30, minRms:0.018, threshOff:0.009, minIOI:0.045, peakWin:0.08 },
-  perc:     { spikeThresh:0.025, riseThresh:0.35, minRms:0.022, threshOff:0.010, minIOI:0.035, peakWin:0.06 },
-  voice:    { spikeThresh:0.012, riseThresh:0.20, minRms:0.013, threshOff:0.006, minIOI:0.065, peakWin:0.14 },
+  generic:  { spikeThresh:0.015, riseThresh:0.25, minRms:0.015, threshOff:0.008, minIOI:0.060, peakWin:0.12, dipDepth:0.32, dipRecover:0.40 },
+  brass:    { spikeThresh:0.010, riseThresh:0.18, minRms:0.012, threshOff:0.006, minIOI:0.055, peakWin:0.12, dipDepth:0.32, dipRecover:0.40 },
+  woodwind: { spikeThresh:0.015, riseThresh:0.25, minRms:0.015, threshOff:0.008, minIOI:0.050, peakWin:0.10, dipDepth:0.32, dipRecover:0.40 },
+  reed:     { spikeThresh:0.012, riseThresh:0.20, minRms:0.013, threshOff:0.007, minIOI:0.050, peakWin:0.10, dipDepth:0.32, dipRecover:0.40 },
+  string:   { spikeThresh:0.018, riseThresh:0.28, minRms:0.016, threshOff:0.008, minIOI:0.045, peakWin:0.09, dipDepth:0.32, dipRecover:0.40 },
+  piano:    { spikeThresh:0.020, riseThresh:0.30, minRms:0.018, threshOff:0.009, minIOI:0.045, peakWin:0.08, dipDepth:0.32, dipRecover:0.40 },
+  perc:     { spikeThresh:0.025, riseThresh:0.35, minRms:0.022, threshOff:0.010, minIOI:0.035, peakWin:0.06, dipDepth:0.32, dipRecover:0.40 },
+  voice:    { spikeThresh:0.012, riseThresh:0.20, minRms:0.013, threshOff:0.006, minIOI:0.065, peakWin:0.14, dipDepth:0.32, dipRecover:0.40 },
 };
 const INSTR_LABELS={
   generic:'汎用（デフォルト）', brass:'金管楽器（トランペット・ホルン・ユーフォ・トロンボーン・チューバ等）',
@@ -719,17 +726,28 @@ const INSTR_LABELS={
   perc:'打楽器（ドラム・マリンバ等）', voice:'声楽・歌',
 };
 
+/* 検出時刻の補正（実録音ベンチで実測して決定）
+   DIP_ADJ  : 谷の底の時刻への補正（発音時刻として扱う位置）
+   START_ADJ: 無音からの立ち上がり（消音しきい値を横切った時刻）への補正 */
+const DIP_ADJ=0.032, START_ADJ=0.006;
+
 const detector={
   spikeThresh:0.015, riseThresh:0.25, minRms:0.015, threshOff:0.008, minIOI:0.060, peakWin:0.12,
-  _baseSpike:0.015, _baseRise:0.25, _baseMinRms:0.015, _baseThreshOff:0.008,
+  dipDepth:0.32, dipRecover:0.40,
+  _baseSpike:0.015, _baseRise:0.25, _baseMinRms:0.015, _baseThreshOff:0.008, _baseDipDepth:0.32,
   inNote:false, lastOnset:-1, peakVal:0, peakTime:0, onsetTime:0, peakLocked:true,
-  // HOLD中ディップ追跡用
-  _dipMin:1, _dipMinT:0, _inDip:false,
+  lastOnsetType:'',
+  // 谷検出の状態（局所ピーク基準の谷検出）
+  _valley:null, _valleyT:0, _crossT:null,
+  // 包絡平滑化の履歴（[0.25, 0.5, 0.25] を中心フレームで適用）
+  _eh:[], _th:[],
+  // ピークモード用トラッカー
+  _pk:null,
   onLevel:null, onOnset:null, onPeak:null, onDebug:null,
 
   reset(){
     this.inNote=false; this.lastOnset=-1; this.peakLocked=true; this.peakVal=0;
-    this._dipMin=1; this._inDip=false;
+    this._valley=null; this._crossT=null; this._eh=[]; this._th=[]; this._pk=null;
   },
 
   setInstrument(key){
@@ -739,6 +757,9 @@ const detector={
     this._baseRise      = p.riseThresh;
     this._baseMinRms    = p.minRms;
     this._baseThreshOff = p.threshOff;
+    this._baseDipDepth  = (p.dipDepth!==undefined)? p.dipDepth : 0.32;
+    this.dipDepth       = this._baseDipDepth;
+    this.dipRecover     = (p.dipRecover!==undefined)? p.dipRecover : 0.40;
   },
 
   setSens(s){
@@ -748,84 +769,80 @@ const detector={
     this.riseThresh  = Math.max(0.05,  this._baseRise      * mult);
     this.minRms      = Math.max(0.002, this._baseMinRms    * mult);
     this.threshOff   = Math.max(0.001, this._baseThreshOff * mult);
+    // 谷の深さは sens=5 でプリセットどおりになるよう相対スケールする
+    const dmult = mult / (0.4 + (4/29) * 2.1);
+    this.dipDepth = Math.min(0.85, Math.max(0.08, this._baseDipDepth * dmult));
   },
 
-  feed(t, rms, _delta, spike, rise, riseScaled, ratio){
-    if(spike      === undefined) spike      = 0;
-    if(rise       === undefined) rise       = 0;
-    if(riseScaled === undefined) riseScaled = 0;
-    if(ratio      === undefined) ratio      = 1;
+  // 20ms包絡を1フレームずつ受け取り、タンギングの谷を検出する
+  feed(t, env){
+    this._eh.push(env); this._th.push(t);
+    if(this._eh.length>3){ this._eh.shift(); this._th.shift(); }
+    if(this.onLevel) this.onLevel(env);
+    if(this._eh.length<3) return;
+    const v = 0.25*this._eh[0] + 0.5*this._eh[1] + 0.25*this._eh[2];
+    this._step(this._th[1], v);
+  },
 
-    if(this.onLevel) this.onLevel(rms);
-
-    const sinceOnset = t - this.lastOnset;
-    const canTrigger = sinceOnset > this.minIOI;
-
+  _step(t, v){
+    let triggered=false, state='WAIT';
     if(!this.inNote){
-      // 待機中：spike（無音→発音立ち上がり）で検出
-      // slow未成熟（起動直後・長い無音の後）でratioが異常大のときはrmsも補助的に使う
-      const slowReady = ratio < 8 && ratio > 0.1;
-      const hitSpike  = spike >= this.spikeThresh;
-      const hitFallback = !slowReady && rms >= this.minRms * 2.5; // slowが育っていない間
-      if(canTrigger && (hitSpike || hitFallback) && rms >= this.minRms){
-        this._triggerOnset(t, rms);
-        if(this.onDebug) this.onDebug({t, rms, spike, riseScaled, triggered:true, state:'ONSET(spike)'});
-        return;
+      // 無音からの立ち上がり：消音しきい値を横切った時刻を音の頭として記録し、
+      // 発音しきい値に達した時点で発音とする（ゆっくりした出だしでも頭を落とさない）
+      if(v < this.threshOff){ this._crossT=null; }
+      else if(this._crossT===null){ this._crossT=t; }
+      if(v >= this.minRms && this._crossT!==null && (t-this.lastOnset)>this.minIOI){
+        this._startNote(this._crossT + START_ADJ, t, v);
+        triggered=true; state='ONSET(start)';
+      } else {
+        state = (v>=this.threshOff)? 'RISE':'WAIT';
       }
-      if(this.onDebug) this.onDebug({t, rms, spike, riseScaled, triggered:false, state:'WAIT'});
-
     } else {
-      // 発音中：ディップ回復 or 再spikeでタンギングを検出
-      // ─ ディップ（ratio低下）経由の回復 ─
-      if(!this._inDip && ratio < 0.82 && canTrigger){
-        this._inDip = true;
-        this._dipMin = ratio;
-        this._dipMinT = t;
-      }
-      if(this._inDip){
-        if(ratio < this._dipMin){ this._dipMin = ratio; this._dipMinT = t; }
-        if(riseScaled >= this.riseThresh && canTrigger && rms >= this.minRms){
-          this._inDip = false;
-          if(!this.peakLocked){ this.peakLocked=true; if(this.onPeak) this.onPeak(this.peakTime); }
-          this.inNote = false;
-          this._triggerOnset(this._dipMinT, rms);
-          if(this.onDebug) this.onDebug({t, rms, spike, riseScaled, triggered:true, state:'ONSET(dip)'});
-          return;
+      if(this._valley===null){
+        if(v>this.peakVal){ this.peakVal=v; this.peakTime=t; }
+        if(this.peakVal>this.minRms && v < this.peakVal*(1-this.dipDepth)){
+          this._valley=v; this._valleyT=t;
         }
-        if(rms < this.threshOff) this._inDip = false;
-      }
-      // ─ HOLD中でもspikeが非常に大きければ（強いタンギング）直接再トリガー ─
-      if(!this._inDip && canTrigger && spike >= this.spikeThresh * 2.0 && rms >= this.minRms){
-        if(!this.peakLocked){ this.peakLocked=true; if(this.onPeak) this.onPeak(this.peakTime); }
-        this.inNote = false;
-        this._triggerOnset(t, rms);
-        if(this.onDebug) this.onDebug({t, rms, spike, riseScaled, triggered:true, state:'ONSET(spike2)'});
-        return;
-      }
-
-      // ピーク追跡
-      if(!this.peakLocked){
-        if(rms > this.peakVal){ this.peakVal=rms; this.peakTime=t; }
-        if(t - this.onsetTime >= this.peakWin){
-          this.peakLocked=true;
-          if(this.onPeak) this.onPeak(this.peakTime);
+        state='HOLD';
+      } else {
+        if(v<this._valley){ this._valley=v; this._valleyT=t; }
+        state='DIP';
+        if(v > this._valley + (this.peakVal-this._valley)*this.dipRecover && (t-this.lastOnset)>this.minIOI){
+          const ot=this._valleyT + DIP_ADJ;
+          this._flushPeak();
+          this.inNote=true; this.onsetTime=ot; this.lastOnset=ot; this.lastOnsetType='dip';
+          this.peakVal=v; this.peakTime=t; this._valley=null;
+          this._pkStart(ot, v, t);
+          if(this.onOnset) this.onOnset(ot);
+          triggered=true; state='ONSET(dip)';
         }
       }
-      // 消音
-      if(rms < this.threshOff){
-        this.inNote=false; this._inDip=false;
-        if(!this.peakLocked){ this.peakLocked=true; if(this.onPeak) this.onPeak(this.peakTime); }
+      if(!triggered && v < this.threshOff){
+        this._flushPeak();
+        this.inNote=false; this._valley=null; this.peakVal=0; this._crossT=null;
+        state='WAIT';
       }
-      if(this.onDebug) this.onDebug({t, rms, spike, riseScaled, triggered:false, state: this._inDip?'DIP':'HOLD'});
+    }
+    // ピークモード用：発音から peakWin の間の最大音量の時刻を確定する
+    if(this._pk && !this._pk.locked){
+      if(v>this._pk.val){ this._pk.val=v; this._pk.time=t; }
+      if(t-this._pk.t0>=this.peakWin){ this._pk.locked=true; if(this.onPeak) this.onPeak(this._pk.time); }
+    }
+    if(this.onDebug){
+      const dipRatio = this.peakVal>0 ? Math.max(0,(this.peakVal-v)/this.peakVal) : 0;
+      this.onDebug({t, rms:v, spike:0, riseScaled:dipRatio, triggered, state});
     }
   },
 
-  _triggerOnset(t, rms){
-    this.inNote=true; this.onsetTime=t; this.lastOnset=t;
-    this.peakVal=rms; this.peakTime=t; this.peakLocked=false;
-    this._inDip=false; this._dipMin=1;
-    if(this.onOnset) this.onOnset(t);
-  }
+  _startNote(ot, t, v){
+    this._flushPeak();
+    this.inNote=true; this.onsetTime=ot; this.lastOnset=ot; this.lastOnsetType='start';
+    this.peakVal=v; this.peakTime=t; this._valley=null; this._crossT=null;
+    this._pkStart(ot, v, t);
+    if(this.onOnset) this.onOnset(ot);
+  },
+  _pkStart(ot, v, t){ this._pk={t0:ot, val:v, time:t, locked:false}; },
+  _flushPeak(){ if(this._pk && !this._pk.locked){ this._pk.locked=true; if(this.onPeak) this.onPeak(this._pk.time); } }
 };
 async function ensureCtx(){
   if(!AU.ctx){
@@ -854,28 +871,19 @@ async function buildInputGraph(){
       AU.node=new AudioWorkletNode(AU.ctx,'rms-proc');
       AU.node.port.onmessage=e=>{
         const d=e.data;
-        detector.feed(d.t, d.rms, 0, d.spike||0, d.rise||0, d.riseScaled||0, d.ratio||1);
+        detector.feed(d.t, d.env||0);
       };
       AU.src.connect(AU.node); AU.node.connect(AU.mute); AU.useWorklet=true; return;
     }catch(e){}
   }
-  AU.analyser=AU.ctx.createAnalyser(); AU.analyser.fftSize=512;
+  AU.analyser=AU.ctx.createAnalyser(); AU.analyser.fftSize=1024;
   AU.src.connect(AU.analyser); AU.analyser.connect(AU.mute);
   const buf=new Float32Array(AU.analyser.fftSize);
-  let inst=0, fast=0, slow=0, prevInst=0;
   const loop=()=>{
     AU.analyser.getFloatTimeDomainData(buf);
     let s=0; for(let i=0;i<buf.length;i++) s+=buf[i]*buf[i];
-    const rms=Math.sqrt(s/buf.length);
-    inst = 0.70*rms + 0.30*inst;
-    fast = 0.15*rms + 0.85*fast;
-    slow = 0.02*rms + 0.98*slow;
-    const rise = Math.max(0, inst - prevInst);
-    prevInst = inst;
-    const spike = Math.max(0, inst - fast*1.1);
-    const riseScaled = slow > 0.001 ? rise/slow : 0;
-    const ratio = slow > 0.001 ? fast/slow : 1;
-    detector.feed(AU.ctx.currentTime, fast, 0, spike, rise, riseScaled, ratio);
+    // 1024サンプル≒21ms の RMS を包絡として使う（Worklet経路の近似）
+    detector.feed(AU.ctx.currentTime, Math.sqrt(s/buf.length));
     AU.rafAnal=requestAnimationFrame(loop);
   };
   loop();
@@ -1002,25 +1010,41 @@ function scoreTake(rhythm, events, rhythmStart, spb, mode, calib){
   // 判定ウィンドウ：隣接する期待音符間隔の半分と固定上限の小さい方
   // 連続した音符では小さくなり、誤マッチ（音抜け）を防ぐ
   const baseWin=Math.min(0.22, spb*0.48);
-  const used=new Array(det.length).fill(false), per=[];
+  const winOf=i=>{
+    const prevGap = i>0 ? (exp[i].t-exp[i-1].t)/2 : baseWin;
+    const nextGap = i<exp.length-1 ? (exp[i+1].t-exp[i].t)/2 : baseWin;
+    return Math.min(baseWin, Math.max(prevGap, nextGap));
+  };
+  // 割り当て：期待音と検出の全ペアを「距離が小さい順」に確定する。
+  // 余分な検出が本物の頭の割り当てを奪うことがなく、
+  // どの期待音にも対応しなかった検出は失敗として数えずに取り除く。
+  const pairs=[];
+  for(let i=0;i<exp.length;i++){
+    const w=winOf(i);
+    for(let j=0;j<det.length;j++){
+      const dd=Math.abs(det[j]-exp[i].t);
+      if(dd<=w) pairs.push([dd,i,j]);
+    }
+  }
+  pairs.sort((a,b)=>a[0]-b[0]);
+  const usedE=new Array(exp.length).fill(false), usedD=new Array(det.length).fill(false);
+  const matchT=new Array(exp.length).fill(null);
+  for(const pr of pairs){
+    const i=pr[1], j=pr[2];
+    if(usedE[i]||usedD[j]) continue;
+    usedE[i]=true; usedD[j]=true; matchT[i]=det[j];
+  }
+  const per=[];
   let sum=0,abs=0,hit=0,signed=0;
   exp.forEach((E,i)=>{
-    // 前後の期待音符との距離から動的ウィンドウを計算
-    const prevGap = i>0 ? (E.t-exp[i-1].t)/2 : baseWin;
-    const nextGap = i<exp.length-1 ? (exp[i+1].t-E.t)/2 : baseWin;
-    const win = Math.min(baseWin, Math.max(prevGap, nextGap));
-    let best=-1,bd=1e9;
-    for(let j=0;j<det.length;j++){ if(used[j])continue; const dd=Math.abs(det[j]-E.t); if(dd<bd){bd=dd;best=j;} }
-    if(best>=0 && bd<=win){
-      used[best]=true; const ms=Math.round((det[best]-E.t)*1000), v=verdict(ms);
+    if(matchT[i]!==null){
+      const ms=Math.round((matchT[i]-E.t)*1000), v=verdict(ms);
       per[i]={ms,color:v.color}; sum+=Math.max(0,100-Math.abs(ms)/2); abs+=Math.abs(ms); signed+=ms; hit++;
     } else { per[i]={ms:null,color:verdict(null).color}; }
   });
   const n=exp.length;
-  // extra = 検出された音のうち、どの期待音符にもマッチしなかった数
-  // ただし det.length が n 以下なら余分音なし（音抜けがあるケース）
-  const rawExtra = det.length - hit;
-  const extra = Math.max(0, rawExtra);
+  // extra = どの期待音符にも割り当てられなかった検出の数（スコアには影響しない）
+  const extra = Math.max(0, det.length - hit);
   return {per, score:Math.round(n?sum/n:0), n, hit, extra, avgAbs:hit?Math.round(abs/hit):0, avgSigned:hit?Math.round(signed/hit):0, hitRate:n?Math.round(hit/n*100):0};
 }
 function grade(s){ return s>=95?'S 完璧なグルーヴ！':s>=85?'A とても正確':s>=70?'B 良い感じ':s>=55?'C もう一歩':s>=35?'D 練習しよう':'E まずはお手本から'; }
@@ -1427,13 +1451,13 @@ function dbgUpdate({t, rms, spike, riseScaled, triggered, state}){
   if(!dbgEnabled) return;
   if(!dbgUpdate._last || t-dbgUpdate._last > 0.033){
     dbgUpdate._last=t;
-    const rmsMax=0.25, spikeMax=0.06, riseMax=0.8;
+    const rmsMax=0.25, spikeMax=0.06, riseMax=1.0;
     $('dbgRms').textContent   = rms.toFixed(4);
-    $('dbgDelta').textContent = (riseScaled||0).toFixed(3)+'  spike:'+(spike||0).toFixed(4);
+    $('dbgDelta').textContent = (riseScaled||0).toFixed(3);
     $('dbgRmsBar').style.width   = Math.min(100,rms/rmsMax*100)+'%';
     $('dbgDeltaBar').style.width = Math.min(100,(riseScaled||0)/riseMax*100)+'%';
     $('dbgRmsThr').style.left    = Math.min(99,detector.minRms/rmsMax*100)+'%';
-    $('dbgDeltaThr').style.left  = Math.min(99,detector.riseThresh/riseMax*100)+'%';
+    $('dbgDeltaThr').style.left    = Math.min(99,detector.dipDepth/riseMax*100)+'%';
     $('dbgState').textContent=state;
     $('dbgState').style.color=triggered?'var(--ok)':state==='DIP'?'#f59e0b':state==='HOLD'?'#9aa0c8':'var(--sub)';
     $('dbgEvCount').textContent=dbgEvents.length;
