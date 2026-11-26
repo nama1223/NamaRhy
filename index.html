@@ -97,6 +97,12 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;bac
 .empty{color:var(--sub);text-align:center;padding:34px 0;font-size:13px}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#1b2138;color:#fff;padding:11px 17px;border-radius:11px;font-size:13px;opacity:0;transition:.2s;pointer-events:none;z-index:50;box-shadow:0 10px 30px -8px #0007}
 .toast.on{opacity:1}
+.modal-ov{position:fixed;inset:0;background:rgba(20,24,45,.45);display:none;align-items:center;justify-content:center;z-index:60;padding:20px}
+.modal-ov.on{display:flex}
+.modal-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh);padding:20px;max-width:340px;width:100%}
+.modal-card p{margin:0 0 16px;font-size:15px;line-height:1.6}
+.modal-btns{display:flex;gap:9px}
+.modal-btns .btn{flex:1}
 .tog{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0}
 .switch{position:relative;width:48px;height:27px;flex:none}
 .switch input{display:none}
@@ -313,6 +319,7 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
 
 </main>
 <div class="toast" id="toast"></div>
+<div class="modal-ov" id="confirmModal"><div class="modal-card"><p id="confirmMsg"></p><div class="modal-btns"><button class="btn sec sm" id="confirmCancel">キャンセル</button><button class="btn rec sm" id="confirmOk">削除する</button></div></div></div>
 
 <!-- AudioWorklet: 20ms窓の音量包絡を計算し、タンギングの谷検出へ渡す -->
 <script id="worklet" type="text/worklet">
@@ -1070,6 +1077,9 @@ function show(id){
   if(id==='s-set') refreshSet();
 }
 function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('on'); clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove('on'),2200); }
+function confirmModal(msg){ return new Promise(res=>{ const ov=$('confirmModal'); $('confirmMsg').textContent=msg; ov.classList.add('on');
+  const done=v=>{ ov.classList.remove('on'); $('confirmOk').onclick=$('confirmCancel').onclick=ov.onclick=null; res(v); };
+  $('confirmOk').onclick=()=>done(true); $('confirmCancel').onclick=()=>done(false); ov.onclick=e=>{ if(e.target===ov) done(false); }; }); }
 function setBusy(b){ ['playBtn','listenBtn','newBtn2','againBtn','newBtn','nextBtn'].forEach(id=>{const e=$(id); if(e)e.disabled=b;}); $('stopBtn').disabled=!b; }
 function reRender(){ if(CUR && $('s-train').classList.contains('on')) renderScore(CUR,RES); } function scrollScoreTop(){ const sb=document.querySelector('.scorebox'); if(!sb)return; const t=sb.getBoundingClientRect().top+window.scrollY-66; window.scrollTo(0,Math.max(0,t)); }
 
@@ -1284,7 +1294,7 @@ $('calibBtn').onclick=async()=>{
   setBusy(false);
   SEQ.timer=setInterval(seqTick,25);
 };
-$('clearBtn').onclick=()=>{ if(confirm('すべての記録と補正値を削除しますか？')){ DB=Object.assign({},DEF); save(); refreshSet(); toast('削除しました'); } };
+$('clearBtn').onclick=async()=>{ if(await confirmModal('すべての記録と補正値を削除しますか？')){ DB=Object.assign({},DEF); save(); refreshSet(); toast('削除しました'); } };
 
 // ===== 詳細発音検出キャリブレーション =====
 const DC={
