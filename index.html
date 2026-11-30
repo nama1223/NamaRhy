@@ -250,6 +250,9 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
         <small class="note">判定基準を切り替えると、同じ演奏のまま再採点します。</small>
       </div>
       <div class="row" style="margin-top:12px">
+        <button class="btn sec sm" id="fbBtn" disabled>📣 この演奏を報告する</button>
+      </div>
+      <div class="row" style="margin-top:12px">
         <button class="btn sec sm" id="againBtn">↻ もう一度</button>
         <button class="btn sec sm" id="newBtn">＋ 新規</button>
         <button class="btn sm" id="nextBtn">次のLv ▶</button>
@@ -319,6 +322,16 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
 
 </main>
 <div class="toast" id="toast"></div>
+<div class="modal-ov" id="fbModal"><div class="modal-card">
+  <p style="font-weight:700; margin:0 0 8px">この演奏を開発者に報告する</p>
+  <p class="note" style="text-align:left; margin:0 0 10px">検出の改善のため、次の内容が開発者に送信されます：演奏の録音・出題データ・検出結果・端末とマイクの情報。送信されるのは、このボタンを押した時だけです。</p>
+  <label class="note" style="display:block; text-align:left">楽器名</label>
+  <input type="text" id="fbInstrument" placeholder="例：ユーフォニアム" style="width:100%; margin:4px 0 10px">
+  <label class="note" style="display:block; text-align:left">コメント（任意）</label>
+  <input type="text" id="fbComment" placeholder="例：細かい音符が抜けました" style="width:100%; margin:4px 0 6px">
+  <p class="note" id="fbStatus" style="min-height:1.2em; margin:4px 0"></p>
+  <div class="modal-btns"><button class="btn sec sm" id="fbCancel">キャンセル</button><button class="btn sm" id="fbSend">送信する</button></div>
+</div></div>
 <div class="modal-ov" id="confirmModal"><div class="modal-card"><p id="confirmMsg"></p><div class="modal-btns"><button class="btn sec sm" id="confirmCancel">キャンセル</button><button class="btn rec sm" id="confirmOk">削除する</button></div></div></div>
 
 <!-- AudioWorklet: 20ms窓の音量包絡を計算し、タンギングの谷検出へ渡す -->
@@ -1066,7 +1079,7 @@ function grade(s){ return s>=95?'S 完璧なグルーヴ！':s>=85?'A とても�
 /* =========================================================================
    画面まわり
    ========================================================================= */
-let CUR=null, LAST=null, RES=null;
+let CUR=null, LAST=null, RES=null, LASTR=null;
 function show(id){
   document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('on',s.id===id));
   const sub=id!=='s-home'; $('hdr').classList.toggle('sub',sub);
@@ -1199,7 +1212,7 @@ $('guideTog').onchange=e=>{ DB.guide=e.target.checked; save(); };
 
 function applyResult(saveLog){
   const R=scoreTake(CUR,LAST.events,LAST.rhythmStart,LAST.spb,DB.mode,DB.calib);
-  RES=R.per; renderScore(CUR,R.per);
+  LASTR=R; RES=R.per; renderScore(CUR,R.per);
   $('rScore').textContent=R.score; $('rScore').style.color = R.score>=85?'var(--ok)':R.score>=55?'var(--warn)':'var(--late)';
   $('rGrade').textContent=grade(R.score);
   $('rTend').textContent = R.hit===0?'—' : (Math.abs(R.avgSigned)<=15?'ジャスト':(R.avgSigned<0?'走り '+R.avgSigned:'もたり +'+R.avgSigned)+'ms');
@@ -1211,7 +1224,7 @@ function applyResult(saveLog){
   // MediaRecorder.onstop は非同期なので、録音データが揃うまで少し待って表示
   if(saveLog){
     const waitRec=()=>{
-      if(SEQ.recUrl){ $('recPlayback').classList.add('on'); }
+      if(SEQ.recUrl){ $('recPlayback').classList.add('on'); $('fbBtn').disabled=false; }
       else if(SEQ.mr){ setTimeout(waitRec,100); }
     };
     setTimeout(waitRec,150);
@@ -1219,6 +1232,43 @@ function applyResult(saveLog){
     if(DB.logs.length>200) DB.logs.length=200; save();
   }
 }
+
+/* ---------- フィードバック報告（GAS 経由で開発者へ） ---------- */
+const FB_URL='https://script.google.com/macros/s/AKfycbzYO-dVA2ijAonM_LO3-4Zpp0rA-hbOVmBcZRfsWdqx72absZ8uwC38V7POskXc327T/exec';
+const FB_TOKEN='muse';
+$('fbBtn').onclick=()=>{
+  if(!SEQ.recBlob || !LAST || !LASTR){ toast('先に演奏してください'); return; }
+  $('fbInstrument').value=DB.fbInstrument||'';
+  $('fbComment').value='';
+  $('fbStatus').textContent='';
+  $('fbModal').classList.add('on');
+};
+$('fbCancel').onclick=()=>$('fbModal').classList.remove('on');
+$('fbModal').addEventListener('click',e=>{ if(e.target===$('fbModal')) $('fbModal').classList.remove('on'); });
+$('fbSend').onclick=async()=>{
+  const inst=$('fbInstrument').value.trim();
+  DB.fbInstrument=inst; save();
+  const sendBtn=$('fbSend'); sendBtn.disabled=true;
+  $('fbStatus').textContent='送信中…';
+  try{
+    const b64=await new Promise((res,rej)=>{ const fr=new FileReader(); fr.onload=()=>res(String(fr.result).split(',')[1]); fr.onerror=rej; fr.readAsDataURL(SEQ.recBlob); });
+    let mic={};
+    try{ const tr=AU.stream&&AU.stream.getAudioTracks()[0]; if(tr&&tr.getSettings){ const st=tr.getSettings(); mic={sampleRate:st.sampleRate,channelCount:st.channelCount,echoCancellation:st.echoCancellation,noiseSuppression:st.noiseSuppression,autoGainControl:st.autoGainControl}; } }catch(e){}
+    const payload={ token:FB_TOKEN, audioMime:SEQ.recBlob.type||'audio/webm', audioB64:b64,
+      meta:{ instrument:inst, comment:$('fbComment').value.trim(), appVersion:'NamaRhy-web', device:navigator.userAgent, sentAt:new Date().toISOString(), mic:mic,
+        detection:{mode:DB.mode,calib:DB.calib,sens:DB.sens,instrument:DB.instrument} },
+      score:{ rhythm:{id:CUR.id,level:CUR.level,bpm:CUR.bpm,sig:CUR.sig,measures:CUR.measures,totalQ:CUR.totalQ,notes:CUR.notes},
+        events:LAST.events, rhythmStart:LAST.rhythmStart, spb:LAST.spb,
+        summary:{level:CUR.level,bpm:CUR.bpm,score:LASTR.score,hitRate:LASTR.hitRate,miss:LASTR.n-LASTR.hit,extra:LASTR.extra,avgAbs:LASTR.avgAbs,avgSigned:LASTR.avgSigned},
+        per:LASTR.per } };
+    await fetch(FB_URL,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain'},body:JSON.stringify(payload)});
+    $('fbModal').classList.remove('on');
+    toast('報告を送信しました。ありがとうございます！');
+  }catch(e){
+    $('fbStatus').textContent='送信に失敗しました。通信環境を確認して、もう一度お試しください。';
+  }
+  sendBtn.disabled=false;
+};
 
 /* 設定／キャリブレーション／マイク */
 function updateInstrHint(){
