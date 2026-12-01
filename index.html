@@ -131,6 +131,8 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
 #dbgLog .ev .ti{color:#6d4aff;min-width:50px}
 #dbgLog .ev .dv{color:#10b6c9;min-width:52px}
 #dbgLog .ev .rv{color:#16a34a}
+#tapPad{transition:background .09s}
+#tapPad.hit{background:rgba(90,140,255,.28)}
 </style>
 </head>
 <body>
@@ -157,13 +159,14 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <div class="lvdesc" id="lvDesc"></div>
     </div>
     <div class="menu">
-      <button class="btn" id="goTrain">▶ 練習を始める</button>
+      <button class="btn" id="goTrain">▶ 練習を始める（楽器の音）</button>
+      <button class="btn sec" id="goTrainTap">👆 練習を始める（タップ）</button>
       <div class="row">
         <button class="btn sec" id="goHist">📈 記録</button>
         <button class="btn sec" id="goSet">⚙ 設定</button>
       </div>
     </div>
-    <small class="note">カウントインのあとクリックに合わせ、表示された楽譜のリズムで楽器を鳴らします。発音の正確さ（早い／遅い）を色とミリ秒で表示・採点します。<br>※マイクを使うため <b>https または localhost</b> で開いてください。最初に「設定 → キャリブレーション」で端末との誤差を合わせると精度が上がります。</small>
+    <small class="note">カウントインのあとクリックに合わせ、表示された楽譜のリズムで楽器を鳴らします。発音の正確さ（早い／遅い）を色とミリ秒で表示・採点します。<br>※マイクを使うため <b>https または localhost</b> で開いてください。最初に「設定 → キャリブレーション」で端末との誤差を合わせると精度が上がります。<br>タップ練習ではマイクを使わず、画面の TAP パッドを叩いて判定します。</small>
   </section>
 
   <!-- ===== TRAIN ===== -->
@@ -172,6 +175,7 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <span>Lv <b id="tLv">5</b></span>
       <span><b id="tSig">4/4</b> ・ ♩=<b id="tBpm">88</b></span>
       <span id="tTag" style="color:var(--acc2);font-weight:700"></span>
+      <span id="tInput" style="font-weight:700"></span>
     </div>
     <div class="scorebox">
       <div id="score"></div>
@@ -203,9 +207,11 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <button class="btn rec sm" id="playBtn">● 本番（録音）</button>
     </div>
     <div class="row">
-      <button class="btn sec sm" id="newBtn2">＋ 新しいリズム</button>
+      <button class="btn sec sm" id="newBtn2">↻ 新しいリズム</button>
       <button class="btn sec sm" id="stopBtn" disabled>■ 中止</button>
     </div>
+
+    <div id="tapPad" style="display:none; margin-top:10px; padding:26px 10px; border:2px dashed var(--acc2); border-radius:14px; text-align:center; font-size:1.5rem; font-weight:800; user-select:none; -webkit-user-select:none; touch-action:none; cursor:pointer">👆 TAP<small style="display:block; font-size:0.75rem; font-weight:600; opacity:0.75">リズムに合わせてタップ</small></div>
 
     <!-- 録音聴き返し：中止ボタンの直下 -->
     <div class="rec-playback" id="recPlayback" style="margin-top:10px">
@@ -254,7 +260,7 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       </div>
       <div class="row" style="margin-top:12px">
         <button class="btn sec sm" id="againBtn">↻ もう一度</button>
-        <button class="btn sec sm" id="newBtn">＋ 新規</button>
+        <button class="btn sec sm" id="newBtn">↻ 新規</button>
         <button class="btn sm" id="nextBtn">次のLv ▶</button>
       </div>
     </div>
@@ -317,6 +323,10 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
 
   <!-- ===== HISTORY ===== -->
   <section class="screen" id="s-hist">
+    <div class="seg" id="histTabs" style="margin-bottom:12px">
+      <button data-h="mic" class="on">🎤 楽器</button>
+      <button data-h="tap">👆 タップ</button>
+    </div>
     <div id="histList"></div>
   </section>
 
@@ -376,7 +386,7 @@ const $=id=>document.getElementById(id);
 
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
-const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', logs:[] };
+const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', logs:[] };
 let DB=load();
 function load(){
   let d; try{ d=Object.assign({},DEF,JSON.parse(localStorage.getItem(SKEY))||{}); }catch(e){ d=Object.assign({},DEF); }
@@ -945,7 +955,7 @@ function click(time,kind){
    ========================================================================= */
 const SEQ={running:false,record:false,schedule:[],si:0,startT:0,rhythmStart:0,spb:0,endT:0,raf:0,timer:0,events:[],rhythm:null,onFinish:null,wake:null,
   // 録音再生用
-  mr:null,mrChunks:[],recBlob:null,recUrl:null,recStart:0,recRhythmOffset:0};
+  mr:null,mrChunks:[],recBlob:null,recUrl:null,recStart:0,recRhythmOffset:0,tap:false};
 function buildSchedule(rhythm,{guide,countInM=1}){
   const spb=60/rhythm.bpm, groups=rhythm.groups, totalQ=rhythm.totalQ, measuresAll=countInM+rhythm.measures;
   const start=AU.ctx.currentTime+0.35, rhythmStart=start+countInM*totalQ*spb, sch=[];
@@ -954,14 +964,14 @@ function buildSchedule(rhythm,{guide,countInM=1}){
   sch.sort((a,b)=>a.t-b.t);
   return {sch,start,rhythmStart,spb,endT:start+measuresAll*totalQ*spb+0.7};
 }
-async function startSeq(rhythm,{record,guide},onFinish){
+async function startSeq(rhythm,{record,guide,tap},onFinish){
   if(SEQ.running) return;
   const ok = record? await ensureMic() : (await ensureCtx(),true);
   if(record && !ok) return;
   const ci = DB.countIn || 1;
   const b=buildSchedule(rhythm,{guide,countInM:ci});
   Object.assign(SEQ,{running:true,record,schedule:b.sch,si:0,startT:b.start,rhythmStart:b.rhythmStart,spb:b.spb,endT:b.endT,events:[],rhythm,onFinish,
-    mr:null,mrChunks:[],recBlob:null,recUrl:null,recStart:b.start,recRhythmOffset:b.rhythmStart-b.start});
+    mr:null,mrChunks:[],recBlob:null,recUrl:null,recStart:b.start,recRhythmOffset:b.rhythmStart-b.start,tap:!!tap});
   if(record){ detector.reset(); detector.onOnset=t=>SEQ.events.push({onset:t,peak:null}); detector.onPeak=t=>{ for(let i=SEQ.events.length-1;i>=0;i--){ if(SEQ.events[i].peak===null){SEQ.events[i].peak=t;break;} } };
     // MediaRecorder：クリック開始（b.start）のちょうどに合わせてスタート
     // b.start = AU.ctx.currentTime + 0.35 なので、その分だけ遅らせて録音開始
@@ -1107,10 +1117,15 @@ function initHome(){
 }
 
 /* トレーニング */
-function openTrain(rhythm){
-  CUR=rhythm; LAST=null; RES=null;
+function openTrain(rhythm,input){
+  if(input){ DB.input=input; save(); }
+  CUR=rhythm; LAST=null; RES=null; LASTR=null;
   $('tLv').textContent=rhythm.level; $('tBpm').textContent=rhythm.bpm; $('tSig').textContent=rhythm.sig;
   $('tTag').textContent = rhythm.fromHist? '再挑戦' : '';
+  const tapMode=(DB.input||'mic')==='tap';
+  $('tInput').textContent = tapMode ? '👆 タップ' : '🎤 楽器の音';
+  $('tapPad').style.display = tapMode ? 'block' : 'none';
+  $('playBtn').textContent = tapMode ? '● 本番（タップ）' : '● 本番（録音）';
   $('result').classList.remove('on');
   $('recPlayback').classList.remove('on');
   // レベルナビ更新
@@ -1124,7 +1139,8 @@ function openTrain(rhythm){
   $('guideTog').checked=DB.guide;
   requestAnimationFrame(()=>renderScore(rhythm));
 }
-$('goTrain').onclick=()=>openTrain(genRhythm(DB.level));
+$('goTrain').onclick=()=>openTrain(genRhythm(DB.level),'mic');
+$('goTrainTap').onclick=()=>openTrain(genRhythm(DB.level),'tap');
 const newRhythm=()=>openTrain(genRhythm(DB.level));
 $('newBtn').onclick=newRhythm; $('newBtn2').onclick=newRhythm;
 $('againBtn').onclick=()=>{ if(CUR){ LAST=null; RES=null; $('result').classList.remove('on'); $('recPlayback').classList.remove('on'); renderScore(CUR); } };
@@ -1206,12 +1222,14 @@ $('recPlayBtn').onclick=async()=>{
   const dur=(ci+measures)*totalQ*spb;
   recEndTimer=setTimeout(stopRecPlay, (playStartCtx-AU.ctx.currentTime+dur+0.5)*1000);
 };
-$('playBtn').onclick=async()=>{ if(!CUR)return; await startSeq(CUR,{record:true,guide:DB.guide},()=>{ LAST={events:SEQ.events.slice(),rhythmStart:SEQ.rhythmStart,spb:SEQ.spb}; applyResult(true); }); };
+$('playBtn').onclick=async()=>{ if(!CUR)return; const tapMode=(DB.input||'mic')==='tap'; await startSeq(CUR,{record:!tapMode,guide:DB.guide,tap:tapMode},()=>{ LAST={events:SEQ.events.slice(),rhythmStart:SEQ.rhythmStart,spb:SEQ.spb}; applyResult(true); }); };
+const tapPadEl=$('tapPad');
+tapPadEl.addEventListener('pointerdown',e=>{ if(!SEQ.running||!SEQ.tap) return; e.preventDefault(); const t=AU.ctx?AU.ctx.currentTime:0; SEQ.events.push({onset:t,peak:t}); tapPadEl.classList.add('hit'); setTimeout(()=>tapPadEl.classList.remove('hit'),90); });
 document.querySelectorAll('#modeSeg button').forEach(b=>b.onclick=()=>{ DB.mode=b.dataset.m; save(); document.querySelectorAll('#modeSeg button').forEach(x=>x.classList.toggle('on',x===b)); if(LAST) applyResult(false); });
 $('guideTog').onchange=e=>{ DB.guide=e.target.checked; save(); };
 
 function applyResult(saveLog){
-  const R=scoreTake(CUR,LAST.events,LAST.rhythmStart,LAST.spb,DB.mode,DB.calib);
+  const R=scoreTake(CUR,LAST.events,LAST.rhythmStart,LAST.spb,DB.mode,(DB.input||'mic')==='tap'?0:DB.calib);
   LASTR=R; RES=R.per; renderScore(CUR,R.per);
   $('rScore').textContent=R.score; $('rScore').style.color = R.score>=85?'var(--ok)':R.score>=55?'var(--warn)':'var(--late)';
   $('rGrade').textContent=grade(R.score);
@@ -1228,7 +1246,7 @@ function applyResult(saveLog){
       else if(SEQ.mr){ setTimeout(waitRec,100); }
     };
     setTimeout(waitRec,150);
-    DB.logs.unshift({ts:Date.now(),id:CUR.id,level:CUR.level,bpm:CUR.bpm,sig:CUR.sig,measures:CUR.measures,totalQ:CUR.totalQ,notes:CUR.notes,mode:DB.mode,score:R.score,avgAbs:R.avgAbs,avgSigned:R.avgSigned,hitRate:R.hitRate});
+    DB.logs.unshift({ts:Date.now(),id:CUR.id,level:CUR.level,bpm:CUR.bpm,sig:CUR.sig,measures:CUR.measures,totalQ:CUR.totalQ,notes:CUR.notes,mode:DB.mode,input:DB.input||'mic',score:R.score,avgAbs:R.avgAbs,avgSigned:R.avgSigned,hitRate:R.hitRate});
     if(DB.logs.length>200) DB.logs.length=200; save();
   }
 }
@@ -1550,11 +1568,15 @@ $('dbgClose').onclick=()=>{ dbgEnabled=false; $('dbgPanel').classList.remove('on
 $('dbgClearLog').onclick=()=>{ dbgEvents=[]; $('dbgLog').innerHTML=''; $('dbgEvCount').textContent='0'; };
 
 /* 記録 */
+let histTab='mic';
+document.querySelectorAll('#histTabs button').forEach(b=>b.onclick=()=>{ histTab=b.dataset.h; document.querySelectorAll('#histTabs button').forEach(x=>x.classList.toggle('on',x===b)); renderHist(); });
 function renderHist(){
   const el=$('histList');
   if(!DB.logs.length){ el.innerHTML='<div class="empty">まだ記録がありません。<br>練習するとここに残ります。</div>'; return; }
+  const items=DB.logs.map((l,i)=>({l,i})).filter(({l})=>(l.input||'mic')===histTab);
+  if(!items.length){ el.innerHTML='<div class="empty">このモードの記録はまだありません。</div>'; return; }
   const best={}; DB.logs.forEach(l=>{ best[l.id]=Math.max(best[l.id]||0,l.score); });
-  el.innerHTML=DB.logs.map((l,i)=>{
+  el.innerHTML=items.map(({l,i})=>{
     const d=new Date(l.ts), dt=`${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
     const col=l.score>=85?'var(--ok)':l.score>=55?'var(--warn)':'var(--late)';
     const tend=Math.abs(l.avgSigned)<=15?'ジャスト':(l.avgSigned<0?'走り '+l.avgSigned:'もたり +'+l.avgSigned)+'ms';
@@ -1565,7 +1587,7 @@ function renderHist(){
   }).join('');
 }
 window.rechallenge=function(i){ const l=DB.logs[i], meter=METERS[l.sig]||METERS['4/4'];
-  openTrain({notes:l.notes,bpm:l.bpm,meter,groups:meter.groups,totalQ:meter.groups.reduce((a,b)=>a+b,0),measures:l.measures,level:l.level,sig:l.sig||'4/4',id:l.id,fromHist:true}); };
+  openTrain({notes:l.notes,bpm:l.bpm,meter,groups:meter.groups,totalQ:meter.groups.reduce((a,b)=>a+b,0),measures:l.measures,level:l.level,sig:l.sig||'4/4',id:l.id,fromHist:true}, l.input||'mic'); };
 
 /* ナビ */
 $('goHist').onclick=()=>show('s-hist');
