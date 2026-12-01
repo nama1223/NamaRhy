@@ -131,8 +131,12 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
 #dbgLog .ev .ti{color:#6d4aff;min-width:50px}
 #dbgLog .ev .dv{color:#10b6c9;min-width:52px}
 #dbgLog .ev .rv{color:#16a34a}
-#tapPad{transition:background .09s}
+#tapPad{margin-top:10px;padding:26px 10px;border:2px dashed var(--acc2);border-radius:14px;text-align:center;font-size:1.5rem;font-weight:800;user-select:none;-webkit-user-select:none;touch-action:none;cursor:pointer;transition:background .09s}
 #tapPad.hit{background:rgba(90,140,255,.28)}
+#s-train.tapmode .scorebox{background:#eef4ff;border:2px solid var(--acc2);border-bottom:1px solid var(--line);border-radius:13px 13px 0 0}
+#s-train.tapmode #tapPad{margin-top:0;border-top:none;border-radius:0 0 14px 14px;background:#eef4ff}
+#s-train.tapmode .scorebox.hit{background:#d7e5ff}
+#s-train.tapmode #tapPad.hit{background:#d7e5ff}
 </style>
 </head>
 <body>
@@ -182,12 +186,15 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <div id="playhead"></div>
       <div class="countin" id="countin"></div>
     </div>
+    <div id="tapPad" style="display:none">👆 TAP<small style="display:block; font-size:0.75rem; font-weight:600; opacity:0.75">リズムに合わせてタップ（楽譜の上でもタップできます）</small></div>
 
     <div class="card" style="margin-top:12px">
+      <div id="judgeBox">
       <h2>判定基準</h2>
       <div class="seg" id="modeSeg">
         <button data-m="onset" class="on">音の出始め</button>
         <button data-m="peak">音のピーク</button>
+      </div>
       </div>
       <div class="tog" style="margin-top:8px">
         <span class="hint">リズムのガイド音を鳴らす</span>
@@ -210,8 +217,6 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <button class="btn sec sm" id="newBtn2">↻ 新しいリズム</button>
       <button class="btn sec sm" id="stopBtn" disabled>■ 中止</button>
     </div>
-
-    <div id="tapPad" style="display:none; margin-top:10px; padding:26px 10px; border:2px dashed var(--acc2); border-radius:14px; text-align:center; font-size:1.5rem; font-weight:800; user-select:none; -webkit-user-select:none; touch-action:none; cursor:pointer">👆 TAP<small style="display:block; font-size:0.75rem; font-weight:600; opacity:0.75">リズムに合わせてタップ</small></div>
 
     <!-- 録音聴き返し：中止ボタンの直下 -->
     <div class="rec-playback" id="recPlayback" style="margin-top:10px">
@@ -997,7 +1002,7 @@ async function startSeq(rhythm,{record,guide,tap},onFinish){
   else { detector.onOnset=null; detector.onPeak=null; }
   try{ if(navigator.wakeLock) SEQ.wake=await navigator.wakeLock.request('screen'); }catch(e){}
   RES=null; renderScore(rhythm); $('result').classList.remove('on'); $('playhead').style.display='none';
-  setBusy(true); if($('s-train').classList.contains('on'))scrollScoreTop();
+  setBusy(true); if($('s-train').classList.contains('on'))window.scrollTo(0,0);
   SEQ.timer=setInterval(seqTick,25);
   SEQ.raf=requestAnimationFrame(seqDraw);
 }
@@ -1126,6 +1131,8 @@ function openTrain(rhythm,input){
   $('tInput').textContent = tapMode ? '👆 タップ' : '🎤 楽器の音';
   $('tapPad').style.display = tapMode ? 'block' : 'none';
   $('playBtn').textContent = tapMode ? '● 本番（タップ）' : '● 本番（録音）';
+  $('s-train').classList.toggle('tapmode', tapMode);
+  $('judgeBox').style.display = tapMode ? 'none' : '';
   $('result').classList.remove('on');
   $('recPlayback').classList.remove('on');
   // レベルナビ更新
@@ -1224,7 +1231,11 @@ $('recPlayBtn').onclick=async()=>{
 };
 $('playBtn').onclick=async()=>{ if(!CUR)return; const tapMode=(DB.input||'mic')==='tap'; await startSeq(CUR,{record:!tapMode,guide:DB.guide,tap:tapMode},()=>{ LAST={events:SEQ.events.slice(),rhythmStart:SEQ.rhythmStart,spb:SEQ.spb}; applyResult(true); }); };
 const tapPadEl=$('tapPad');
-tapPadEl.addEventListener('pointerdown',e=>{ if(!SEQ.running||!SEQ.tap) return; e.preventDefault(); const t=AU.ctx?AU.ctx.currentTime:0; SEQ.events.push({onset:t,peak:t}); tapPadEl.classList.add('hit'); setTimeout(()=>tapPadEl.classList.remove('hit'),90); });
+const scoreboxEl=document.querySelector('.scorebox');
+const regTap=()=>{ if(!SEQ.running||!SEQ.tap) return false; const t=AU.ctx?AU.ctx.currentTime:0; SEQ.events.push({onset:t,peak:t}); return true; };
+const flashTap=()=>{ [tapPadEl,scoreboxEl].forEach(el=>{ if(el){ el.classList.add('hit'); setTimeout(()=>el.classList.remove('hit'),90); } }); };
+tapPadEl.addEventListener('pointerdown',e=>{ if(regTap()){ e.preventDefault(); flashTap(); } });
+scoreboxEl.addEventListener('pointerdown',e=>{ if(regTap()){ e.preventDefault(); flashTap(); } });
 document.querySelectorAll('#modeSeg button').forEach(b=>b.onclick=()=>{ DB.mode=b.dataset.m; save(); document.querySelectorAll('#modeSeg button').forEach(x=>x.classList.toggle('on',x===b)); if(LAST) applyResult(false); });
 $('guideTog').onchange=e=>{ DB.guide=e.target.checked; save(); };
 
@@ -1593,6 +1604,9 @@ window.rechallenge=function(i){ const l=DB.logs[i], meter=METERS[l.sig]||METERS[
 $('goHist').onclick=()=>show('s-hist');
 $('goSet').onclick=()=>show('s-set');
 $('back').onclick=()=>{ stopSeq(); show('s-home'); };
+/* Android等の「戻る」: サブ画面からトップへ戻す（トップでの戻るは通常通り終了） */
+try{ history.pushState({namarhy:1},''); }catch(e){}
+window.addEventListener('popstate',()=>{ if(!$('s-home').classList.contains('on')){ stopSeq(); show('s-home'); try{ history.pushState({namarhy:1},''); }catch(e){} } });
 
 /* 初期化 */
 initHome();
