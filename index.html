@@ -1023,7 +1023,7 @@ function seqDraw(){
   if(now<SEQ.rhythmStart){
     ci.style.display='flex'; ph.style.display='none';
     const n=SEQ.schedule.filter(e=>e.kind!=='guide'&&e.t>now&&e.t<SEQ.rhythmStart).length;
-    ci.textContent=Math.max(1,n);
+    ci.textContent=n;
   } else {
     ci.style.display='none';
     const tot=SEQ.rhythm.measures*LAYOUT.totalQ;
