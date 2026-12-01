@@ -258,7 +258,7 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
           <span><i style="background:var(--late)"></i>遅い</span>
           <span><i style="background:#9aa0b8"></i>Miss</span>
         </div>
-        <small class="note">判定基準を切り替えると、同じ演奏のまま再採点します。</small>
+        <small class="note" id="rescoreHint">判定基準を切り替えると、同じ演奏のまま再採点します。</small>
       </div>
       <div class="row" style="margin-top:12px">
         <button class="btn sec sm" id="fbBtn" disabled>📣 この演奏を報告する<br><span style="font-size:0.72rem; opacity:0.75">（判定ミス改善の資料として使われます）</span></button>
@@ -1150,6 +1150,8 @@ function openTrain(rhythm,input){
   $('playBtn').textContent = tapMode ? '● 本番（タップ）' : '● 本番（録音）';
   $('s-train').classList.toggle('tapmode', tapMode);
   $('judgeBox').style.display = tapMode ? 'none' : '';
+  $('rescoreHint').style.display = tapMode ? 'none' : '';
+  $('fbBtn').style.display = tapMode ? 'none' : '';
   $('result').classList.remove('on');
   $('recPlayback').classList.remove('on');
   // レベルナビ更新
