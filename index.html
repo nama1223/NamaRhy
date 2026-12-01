@@ -320,6 +320,12 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <p class="hint">大きいほど鈍感（雑音に強い／弱い音を拾わない）。上のメーターを見ながら、演奏時はしっかり白線を超え、無音時は超えない位置に調整します。金管楽器は少し右（鈍感側）から始めることをお勧めします。</p>
     </div>
     <div class="card">
+      <h2>タップ補正</h2>
+      <div class="kv"><span>現在の補正値</span><b id="tapCalVal">0 ms</b></div>
+      <input type="range" id="tapCalRange" min="-200" max="200" step="5" value="0" style="margin-top:10px; width:100%">
+      <p class="hint">タップ練習専用の補正です。タップが全体に遅れて表示される場合は右へ（例：+70ms）、早く表示される場合は左へ。端末から音が出るまでの遅れと、タッチが届くまでの遅れを打ち消します。</p>
+    </div>
+    <div class="card">
       <h2>データ</h2>
       <button class="btn sec sm" id="clearBtn">記録と補正値をすべて削除</button>
       <button class="btn sec sm" id="dbgToggle" style="margin-top:9px">🔬 検出デバッグパネルを表示（練習画面）</button>
@@ -391,7 +397,7 @@ const $=id=>document.getElementById(id);
 
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
-const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', logs:[] };
+const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, logs:[] };
 let DB=load();
 function load(){
   let d; try{ d=Object.assign({},DEF,JSON.parse(localStorage.getItem(SKEY))||{}); }catch(e){ d=Object.assign({},DEF); }
@@ -1053,28 +1059,39 @@ function scoreTake(rhythm, events, rhythmStart, spb, mode, calib){
   // 連続した音符では小さくなり、誤マッチ（音抜け）を防ぐ
   const baseWin=Math.min(0.22, spb*0.48);
   const winOf=i=>{
-    const prevGap = i>0 ? (exp[i].t-exp[i-1].t)/2 : baseWin;
-    const nextGap = i<exp.length-1 ? (exp[i+1].t-exp[i].t)/2 : baseWin;
+    const prevGap = i>0 ? (exp[i].t-exp[i-1].t)*0.75 : baseWin;
+    const nextGap = i<exp.length-1 ? (exp[i+1].t-exp[i].t)*0.75 : baseWin;
     return Math.min(baseWin, Math.max(prevGap, nextGap));
   };
+  // コストは非対称：タップも発音も遅れ側に寄るのが実態なので、早い側の割り当ては重く見る
+  const wcost=(i,j)=>{ const ms=det[j]-exp[i].t; return ms>=0 ? ms : -ms*1.5; };
   // 割り当て：期待音と検出の全ペアを「距離が小さい順」に確定する。
   // 余分な検出が本物の頭の割り当てを奪うことがなく、
   // どの期待音にも対応しなかった検出は失敗として数えずに取り除く。
-  const pairs=[];
-  for(let i=0;i<exp.length;i++){
-    const w=winOf(i);
-    for(let j=0;j<det.length;j++){
-      const dd=Math.abs(det[j]-exp[i].t);
-      if(dd<=w) pairs.push([dd,i,j]);
+  // 割り当ては順序保存の動的計画法：検出も期待音も時系列なので順序を崩さない。
+  // 「マッチ数最大 → 合計ズレ最小」で確定し、遅れたタップが隣の音符を奪う事故を防ぐ。
+  const nE=exp.length, nD=det.length;
+  const Mx=[], Cx=[];
+  for(let i=0;i<=nE;i++){ Mx.push(new Int32Array(nD+1)); Cx.push(new Float64Array(nD+1)); }
+  const canM=(i,j)=>Math.abs(det[j]-exp[i].t)<=winOf(i);
+  for(let i=nE-1;i>=0;i--){
+    for(let j=nD-1;j>=0;j--){
+      let m=Mx[i+1][j], c=Cx[i+1][j];
+      if(Mx[i][j+1]>m || (Mx[i][j+1]===m && Cx[i][j+1]<c)){ m=Mx[i][j+1]; c=Cx[i][j+1]; }
+      if(canM(i,j)){
+        const mm=1+Mx[i+1][j+1], cc=wcost(i,j)+Cx[i+1][j+1];
+        if(mm>m || (mm===m && cc<c)){ m=mm; c=cc; }
+      }
+      Mx[i][j]=m; Cx[i][j]=c;
     }
   }
-  pairs.sort((a,b)=>a[0]-b[0]);
-  const usedE=new Array(exp.length).fill(false), usedD=new Array(det.length).fill(false);
-  const matchT=new Array(exp.length).fill(null);
-  for(const pr of pairs){
-    const i=pr[1], j=pr[2];
-    if(usedE[i]||usedD[j]) continue;
-    usedE[i]=true; usedD[j]=true; matchT[i]=det[j];
+  const matchT=new Array(nE).fill(null);
+  { let i=0, j=0;
+    while(i<nE && j<nD){
+      if(canM(i,j) && 1+Mx[i+1][j+1]===Mx[i][j] && wcost(i,j)+Cx[i+1][j+1]<=Cx[i][j]+1e-9){ matchT[i]=det[j]; i++; j++; }
+      else if(Mx[i][j+1]===Mx[i][j] && Cx[i][j+1]<=Cx[i][j]+1e-9){ j++; }
+      else { i++; }
+    }
   }
   const per=[];
   let sum=0,abs=0,hit=0,signed=0;
@@ -1240,7 +1257,7 @@ document.querySelectorAll('#modeSeg button').forEach(b=>b.onclick=()=>{ DB.mode=
 $('guideTog').onchange=e=>{ DB.guide=e.target.checked; save(); };
 
 function applyResult(saveLog){
-  const R=scoreTake(CUR,LAST.events,LAST.rhythmStart,LAST.spb,DB.mode,(DB.input||'mic')==='tap'?0:DB.calib);
+  const R=scoreTake(CUR,LAST.events,LAST.rhythmStart,LAST.spb,DB.mode,(DB.input||'mic')==='tap'?(DB.tapCalib||0):DB.calib);
   LASTR=R; RES=R.per; renderScore(CUR,R.per);
   $('rScore').textContent=R.score; $('rScore').style.color = R.score>=85?'var(--ok)':R.score>=55?'var(--warn)':'var(--late)';
   $('rGrade').textContent=grade(R.score);
@@ -1317,6 +1334,8 @@ function updateInstrHint(){
 }
 function refreshSet(){
   $('calVal').textContent=Math.round(DB.calib*1000)+' ms';
+  $('tapCalVal').textContent=Math.round((DB.tapCalib||0)*1000)+' ms';
+  $('tapCalRange').value=Math.round((DB.tapCalib||0)*1000);
   $('sensRange').value=DB.sens;
   updateThrMark(); populateMics();
   // 楽器セレクト初期化
@@ -1330,6 +1349,7 @@ function refreshSet(){
   updateInstrHint();
 }
 $('sensRange').addEventListener('input',e=>{ DB.sens=+e.target.value; save(); detector.setSens(DB.sens); updateThrMark(); });
+$('tapCalRange').addEventListener('input',e=>{ DB.tapCalib=+e.target.value/1000; save(); $('tapCalVal').textContent=e.target.value+' ms'; });
 $('instrSel').addEventListener('change',e=>{
   DB.instrument=e.target.value; save();
   detector.setInstrument(DB.instrument);
