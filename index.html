@@ -224,6 +224,13 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
         <button class="btn sec sm" id="recPlayBtn">▶ 録音を聴き返す</button>
         <button class="btn sec sm" id="recStopBtn" style="display:none">■ 停止</button>
       </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:9px">
+        <span class="hint" style="white-space:nowrap">タイミング補正</span>
+        <input type="range" id="recAdjRange" min="-300" max="300" step="10" value="0" style="flex:1">
+        <b id="recAdjVal" style="font-size:12.5px;min-width:52px;text-align:right">0 ms</b>
+      </div>
+      <div class="hint" style="margin-top:3px">＋で楽器の音が前に出ます（自動補正で足りない分を手動で足します）</div>
+      <div class="hint" id="recAdjInfo" style="margin-top:3px"></div>
     </div>
 
     <!-- デバッグパネル（開発用・本番では非表示） -->
@@ -297,6 +304,7 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <p class="hint">一定テンポの4分音符に合わせて楽器を鳴らしてください。「音の出始め」を基準に、端末とあなたの体感のズレ（平均オフセット）を測って補正します。</p>
       <div class="kv"><span>現在の補正値</span><b id="calVal">0 ms</b></div>
       <button class="btn sm" id="calibBtn" style="margin-top:12px">▶ 測定開始</button>
+      <div id="calibScore" style="display:none;margin-top:10px"></div>
       <div style="margin-top:13px">
         <div class="hint" style="margin-bottom:6px">入力レベル（白線を超えると発音と判定）</div>
         <div class="meter"><div id="meterBar"></div><div class="thr" id="meterThr"></div></div>
@@ -308,8 +316,12 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <h2>🎙 発音検出キャリブレーション</h2>
       <p class="hint">3段階のフレーズを吹いて、あなたの楽器に合った検出パラメータを自動設定します。録音は端末内のみで処理され、送信されません。</p>
       <div id="dcPhaseInfo" style="margin:10px 0;padding:10px 12px;background:var(--bg2,#f0f2fa);border-radius:10px;font-size:13px;line-height:1.6;display:none"></div>
+      <div id="dcScore" style="display:none;margin:6px 0 2px"></div>
       <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn sm" id="dcStartBtn">▶ キャリブレーション開始</button>
+        <button class="btn sec sm" id="dcAbortBtn" style="display:none">■ 中止</button>
+        <button class="btn sm" id="dcRetryBtn" style="display:none">フェーズをやり直す</button>
+        <button class="btn sec sm" id="dcRestartBtn" style="display:none">最初から</button>
         <button class="btn sec sm" id="dcExportBtn" style="display:none">⬇ 録音をWAVで保存</button>
       </div>
       <div id="dcResult" style="margin-top:10px;font-size:12.5px;color:var(--sub);display:none"></div>
@@ -324,6 +336,8 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
       <div class="kv"><span>現在の補正値</span><b id="tapCalVal">0 ms</b></div>
       <input type="range" id="tapCalRange" min="-200" max="200" step="5" value="0" style="margin-top:10px; width:100%">
       <p class="hint">タップ練習専用の補正です。タップが全体に遅れて表示される場合は右へ（例：+70ms）、早く表示される場合は左へ。端末から音が出るまでの遅れと、タッチが届くまでの遅れを打ち消します。</p>
+      <button class="btn sm" id="tapCalBtn" style="margin-top:10px">▶ 測定（クリックに合わせてタップ）</button>
+      <div class="hint" id="tapCalStat" style="margin-top:9px"></div>
     </div>
     <div class="card">
       <h2>データ</h2>
@@ -397,7 +411,7 @@ const $=id=>document.getElementById(id);
 
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
-const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, logs:[] };
+const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, recPlayAdjMs:0, logs:[] };
 let DB=load();
 function load(){
   let d; try{ d=Object.assign({},DEF,JSON.parse(localStorage.getItem(SKEY))||{}); }catch(e){ d=Object.assign({},DEF); }
@@ -638,8 +652,8 @@ function splitDotsAcrossBeats(notes, groups, totalQ){
   return out;
 }
 
-function renderScore(rhythm, results){
-  const box=$('score');
+function renderScore(rhythm, results, targetBox){
+  const box=targetBox||$('score');
   const W=Math.max(280, box.clientWidth || (box.parentElement?box.parentElement.clientWidth-8:340));
   const {notes,measures,totalQ,groups,meter}=rhythm;
   // 付点音符分割（描画用のみ：採点には元のnotesを使う）
@@ -741,7 +755,7 @@ function renderScore(rhythm, results){
   s+=`<text x="${padL-19}" y="${ty-3}" fill="#2a2f45" font-size="15" font-weight="800" text-anchor="middle" font-family="Georgia,serif">${meter.num}</text><text x="${padL-19}" y="${ty+13}" fill="#2a2f45" font-size="15" font-weight="800" text-anchor="middle" font-family="Georgia,serif">${meter.den}</text>`;
   s+='</svg>';
   box.innerHTML=s;
-  LAYOUT={boxes,perLine,lineH,top,padL,mW,W,totalQ,measures,H,stem:STEM};
+  if(!targetBox) LAYOUT={boxes,perLine,lineH,top,padL,mW,W,totalQ,measures,H,stem:STEM};
 }
 
 /* =========================================================================
@@ -1182,6 +1196,50 @@ $('lvNext').onclick=()=>{ if(!CUR||CUR.level>=30)return; const nl=CUR.level+1; D
 document.querySelectorAll('#countInSeg button').forEach(b=>b.onclick=()=>{ DB.countIn=+b.dataset.ci; save(); document.querySelectorAll('#countInSeg button').forEach(x=>x.classList.toggle('on',x===b)); });
 
 /* 録音再生（AudioContext でデコード → BufferSourceNode で完全同期再生） */
+/* 録音バッファ内のカウントイン・クリック位置を実測する。
+   MediaRecorder は start() から実キャプチャ開始までラグがあり録音全体が遅れて入るが、
+   スピーカーから録音されたクリックの位置を測れば、そのラグをそのまま補正量にできる。
+   見つからなければ null（イヤホン使用時など）。 */
+function measureRecClickOffset(buf, ciBeats, spb){
+  try{
+    const sr=buf.sampleRate, nCh=buf.numberOfChannels;
+    const chans=[]; for(let c=0;c<nCh;c++) chans.push(buf.getChannelData(c));
+    const scanEnd=Math.min(buf.duration,(ciBeats+1)*spb);
+    if(scanEnd<spb*1.2) return null;
+    const win=Math.max(1,Math.round(sr*0.010)), hop=Math.max(1,Math.round(sr*0.005));
+    const rms=[];
+    const endSample=Math.floor(scanEnd*sr);
+    for(let s0=0;s0+win<=endSample;s0+=hop){
+      let acc=0, cnt=0;
+      for(let i=0;i<win;i+=2){ let mx=0; for(let c=0;c<nCh;c++){ const v=Math.abs(chans[c][s0+i]); if(v>mx)mx=v; } acc+=mx*mx; cnt++; }
+      rms.push(Math.sqrt(acc/Math.max(1,cnt)));
+    }
+    if(rms.length<8) return null;
+    const sorted=rms.slice().sort((a,b)=>a-b);
+    const floor=sorted[Math.floor(sorted.length*0.5)]||0;
+    let peak=0; rms.forEach(v=>{ if(v>peak)peak=v; });
+    if(peak<0.03 || peak<Math.max(0.02,floor*6)) return null;
+    const thrHi=floor+(peak-floor)*0.35, thrLo=floor+(peak-floor)*0.12;
+    const refractory=Math.max(1,Math.round(spb*0.4/(hop/sr)));
+    const onsets=[];
+    let i=0;
+    while(i<rms.length){
+      if(rms[i]>thrHi){
+        let j=i; while(j>0 && rms[j-1]>thrLo) j--;
+        onsets.push(j*hop/sr);
+        i+=refractory;
+      } else i++;
+    }
+    if(!onsets.length) return null;
+    if(onsets.length>=2){
+      const gap=onsets[1]-onsets[0];
+      if(Math.abs(gap-spb)>spb*0.3) return null; // クリック列らしくない
+    }
+    const p1=onsets[0];
+    // p1 が1拍分以上なら最初のクリックを録り逃がしたとみなして1拍戻す
+    return p1>=spb*0.9 ? p1-spb : p1;
+  }catch(e){ return null; }
+}
 let recSrc=null, recGain=null, recClickNodes=[], recEndTimer=null;
 function stopRecPlay(){
   // BufferSource停止
@@ -1195,6 +1253,9 @@ function stopRecPlay(){
   $('recStopBtn').style.display='none';
 }
 $('recStopBtn').onclick=stopRecPlay;
+const recAdjSync=()=>{ const v=DB.recPlayAdjMs||0; $('recAdjRange').value=v; $('recAdjVal').textContent=(v>0?'+':'')+v+' ms'; };
+$('recAdjRange').addEventListener('input',e=>{ DB.recPlayAdjMs=+e.target.value; save(); $('recAdjVal').textContent=(DB.recPlayAdjMs>0?'+':'')+DB.recPlayAdjMs+' ms'; });
+recAdjSync();
 $('recPlayBtn').onclick=async()=>{
   if(!SEQ.recBlob || !LAST || !CUR) return;
   await ensureCtx();
@@ -1212,14 +1273,19 @@ $('recPlayBtn').onclick=async()=>{
   const playStartCtx = AU.ctx.currentTime + 0.08;
 
   // 演奏音をBufferSourceNodeで再生（AudioContextに乗るので完全同期）
-  // recPreRoll = 録音開始を遅らせた秒数（= 最初のクリックまでのバッファ先頭オフセット）
-  // バッファのoffset=0から再生するとクリックと一致する
-  const bufOffset = 0; // recPreRoll分は遅延録音で吸収済み
+  // MediaRecorderの実キャプチャ開始ラグで録音全体が遅れて入るため、
+  // バッファ内のクリック位置を実測して補正する（推測の固定値は使わない）
+  const manualAdj=(DB.recPlayAdjMs||0)/1000;
+  const autoPos=measureRecClickOffset(audioBuf, ci*totalQ, spb);
+  const shift=(autoPos==null?0:autoPos)+manualAdj;
+  let playWhen=playStartCtx, bufOffset=shift;
+  if(bufOffset<0){ playWhen=playStartCtx-bufOffset; bufOffset=0; } // 負の分は開始時刻を遅らせて吸収
+  $('recAdjInfo').textContent='補正: '+(autoPos==null?'自動 検出できず':('自動 '+(autoPos>=0?'+':'')+Math.round(autoPos*1000)+'ms'))+' / 手動 '+(manualAdj>=0?'+':'')+Math.round(manualAdj*1000)+'ms';
   recGain = AU.ctx.createGain(); recGain.gain.value=0.85; recGain.connect(AU.master);
   recSrc = AU.ctx.createBufferSource(); recSrc.buffer=audioBuf;
   recSrc.connect(recGain);
   recSrc.onended=()=>{ if(recSrc) stopRecPlay(); };
-  recSrc.start(playStartCtx, bufOffset);
+  recSrc.start(playWhen, bufOffset);
 
   // クリックをスケジュール（同じAudioContextタイムライン上）
   recClickNodes=[];
@@ -1246,7 +1312,7 @@ $('recPlayBtn').onclick=async()=>{
   $('recPlayBtn').style.display='none';
   $('recStopBtn').style.display='';
   const dur=(ci+measures)*totalQ*spb;
-  recEndTimer=setTimeout(stopRecPlay, (playStartCtx-AU.ctx.currentTime+dur+0.5)*1000);
+  recEndTimer=setTimeout(stopRecPlay, Math.max(500,(playStartCtx-AU.ctx.currentTime+dur-manualAdj+0.5)*1000));
 };
 $('playBtn').onclick=async()=>{ if(!CUR)return; const tapMode=(DB.input||'mic')==='tap'; await startSeq(CUR,{record:!tapMode,guide:DB.guide,tap:tapMode},()=>{ LAST={events:SEQ.events.slice(),rhythmStart:SEQ.rhythmStart,spb:SEQ.spb}; applyResult(true); }); };
 const tapPadEl=$('tapPad');
@@ -1352,6 +1418,43 @@ function refreshSet(){
 }
 $('sensRange').addEventListener('input',e=>{ DB.sens=+e.target.value; save(); detector.setSens(DB.sens); updateThrMark(); });
 $('tapCalRange').addEventListener('input',e=>{ DB.tapCalib=+e.target.value/1000; save(); $('tapCalVal').textContent=e.target.value+' ms'; });
+
+/* タップ補正のガイド付き測定：クリックに合わせてタップし、ズレの中央値を tapCalib に保存する。
+   startSeq の tap モードを使うが、LAST 等の演奏状態には触れない（onFinish で集計だけ行う）。 */
+let tapCalActive=false, tapCalDone=false;
+$('tapCalBtn').onclick=async()=>{
+  if(tapCalActive){ stopSeq(); return; } // 中止は見張り側が処理する
+  if(SEQ.running){ toast('他の再生が終わってからお試しください'); return; }
+  await ensureCtx();
+  const bpm=84, spb=60/bpm, beats=8;
+  const rhythm={notes:[],bpm,sig:'4/4',meter:METERS['4/4'],groups:[1,1,1,1],totalQ:4,measures:2,level:0};
+  for(let i=0;i<beats;i++) rhythm.notes.push({b:i,d:1,rest:false,m:Math.floor(i/4),trip:0});
+  tapCalActive=true; tapCalDone=false;
+  const prevCI=DB.countIn; DB.countIn=1; // 測定はカウントイン1小節（DBには保存しない）
+  const prevPad=$('tapPad').style.display; $('tapPad').style.display='block';
+  show('s-train');
+  toast('クリックに合わせてタップしてください（中止は「■ 中止」）');
+  const finish=(msg)=>{
+    tapCalActive=false;
+    if(DB.countIn===1) DB.countIn=prevCI;
+    $('tapPad').style.display=prevPad;
+    show('s-set');
+    if(msg) $('tapCalStat').textContent=msg;
+  };
+  await startSeq(rhythm,{record:false,guide:false,tap:true},()=>{
+    tapCalDone=true;
+    const clickT=[]; for(let i=0;i<beats;i++) clickT.push(SEQ.rhythmStart+i*spb);
+    const offs=[];
+    SEQ.events.forEach(e=>{ const v=e.onset; let bv=1e9; clickT.forEach(ct=>{ const d=v-ct; if(Math.abs(d)<Math.abs(bv)) bv=d; }); if(Math.abs(bv)<spb*0.6) offs.push(bv); });
+    if(offs.length>=4){ offs.sort((a,b)=>a-b); const med=offs[Math.floor(offs.length/2)]; DB.tapCalib=med; save(); refreshSet(); finish('完了：'+offs.length+'点検出、補正 '+(med>=0?'+':'')+Math.round(med*1000)+'ms を保存'); }
+    else finish('検出が少なすぎます（'+offs.length+'点）。もう一度お試しください');
+  });
+  // 中止検知：stopSeq では onFinish が呼ばれないため、終了を見張って後片付けする
+  const wd=setInterval(()=>{
+    if(!tapCalActive){ clearInterval(wd); return; }
+    if(!SEQ.running && !tapCalDone){ clearInterval(wd); finish('中止しました'); }
+  },250);
+};
 $('instrSel').addEventListener('change',e=>{
   DB.instrument=e.target.value; save();
   detector.setInstrument(DB.instrument);
@@ -1377,15 +1480,18 @@ $('micSel').onchange=async e=>{ DB.micId=e.target.value; save(); closeMic(); if(
 $('micRefresh').onclick=async()=>{ if(await ensureMic()){ populateMics(); toast('マイクを有効化しました'); } };
 if(navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange',populateMics);
 
+let calibMeasuring=false;
 $('calibBtn').onclick=async()=>{
-  if(SEQ.running){ stopSeq(); return; }
+  if(SEQ.running){ stopSeq(); if(calibMeasuring){ calibMeasuring=false; $('calibScore').style.display='none'; $('calibStat').textContent='中止しました'; } return; }
   if(!await ensureMic()) return;
   $('calibStat').textContent='測定中…クリックに合わせて鳴らしてください';
   const bpm=84, spb=60/bpm, beats=8, rhythm={notes:[],bpm,meter:METERS['4/4'],groups:[1,1,1,1],totalQ:4,measures:2,level:0};
   for(let i=0;i<beats;i++) rhythm.notes.push({b:i,d:1,rest:false,m:Math.floor(i/4),trip:0});
+  renderScore(rhythm,null,$('calibScore')); $('calibScore').style.display='block'; calibMeasuring=true;
   const ev=[]; detector.reset(); detector.onOnset=t=>ev.push(t); detector.onPeak=null;
   const b=buildSchedule(rhythm,{guide:false,countInM:1});
   Object.assign(SEQ,{running:true,record:true,schedule:b.sch,si:0,startT:b.start,rhythmStart:b.rhythmStart,spb,endT:b.endT,events:ev,rhythm,onFinish:()=>{
+    calibMeasuring=false; $('calibScore').style.display='none';
     detector.onOnset=null;
     const clickT=[]; for(let i=0;i<beats;i++) clickT.push(b.rhythmStart+i*spb);
     const offs=[]; ev.forEach(v=>{ let bv=1e9; clickT.forEach(ct=>{const d=v-ct; if(Math.abs(d)<Math.abs(bv))bv=d;}); if(Math.abs(bv)<spb*0.6) offs.push(bv); });
@@ -1399,11 +1505,12 @@ $('clearBtn').onclick=async()=>{ if(await confirmModal('すべての記録と補
 
 // ===== 詳細発音検出キャリブレーション =====
 const DC={
-  phase:0, running:false,
-  mr:null, chunks:[], blobs:[],   // 各フェーズの録音Blob
-  allChunks:[],                    // 全フェーズ結合録音
+  phase:0, running:false, aborted:false,
+  mr:null, blobs:[],          // フェーズ別に確定した録音Blob
+  allChunks:[],               // 確定済みフェーズの結合録音（WAV保存用）
+  phaseData:[],               // フェーズ別バッファ {inst,spike,rise,blob,chunks}（成功時に確定）
   instLog:[], fastLog:[], slowLog:[], spikeLog:[], riseLog:[],
-  _origDebug:null,
+  _origDebug:null, _debugHooked:false, _clickNodes:[], _buf:null,
 
   PHASES:[
     { id:'single',  bpm:60, beats:4, label:'① 単音（普通の音量で1拍ずつ4回）',
@@ -1414,39 +1521,121 @@ const DC={
       desc:'テンポ60で4音、<b>最初はppとても弱く</b>、<b>最後はffとても強く</b>吹いてください。<br>例：（小）タ・タ・タ・タ（大）' },
   ],
 
+  // 各フェーズの楽譜パターン（DCカード内の専用コンテナへ描く）
+  PATTERNS:[
+    { bpm:60, sig:'4/4', meter:METERS['4/4'], groups:[1,1,1,1], totalQ:4, measures:1, level:0,
+      notes:[0,1,2,3].map(b=>({b,d:1,rest:false,m:0,trip:0})) },
+    { bpm:80, sig:'4/4', meter:METERS['4/4'], groups:[1,1,1,1], totalQ:4, measures:1, level:0,
+      notes:[...Array(8)].map((_,i)=>({b:i*0.25,d:0.25,rest:false,m:0,trip:0}))
+        .concat([{b:2,d:1,rest:true,m:0,trip:0},{b:3,d:1,rest:true,m:0,trip:0}]) },
+    { bpm:60, sig:'4/4', meter:METERS['4/4'], groups:[1,1,1,1], totalQ:4, measures:1, level:0,
+      notes:[0,1,2,3].map(b=>({b,d:1,rest:false,m:0,trip:0})) },
+  ],
+
   start(){
     if(this.running) return;
-    this.phase=0; this.chunks=[]; this.blobs=[]; this.allChunks=[];
+    this.phase=0; this.blobs=[]; this.allChunks=[]; this.phaseData=[];
     this.instLog=[]; this.fastLog=[]; this.slowLog=[]; this.spikeLog=[]; this.riseLog=[];
-    this.running=true;
+    this.aborted=false; this.running=true;
     $('dcExportBtn').style.display='none';
+    $('dcResult').style.display='none';
+    $('dcStartBtn').style.display='none';
+    $('dcRetryBtn').style.display='none';
+    $('dcRestartBtn').style.display='none';
+    this._runPhase();
+  },
+
+  // 中止したフェーズから再開（確定済みフェーズは保持したまま残りを続ける）
+  resume(){
+    if(this.running) return;
+    this.aborted=false; this.running=true;
+    $('dcStartBtn').style.display='none';
+    $('dcRetryBtn').style.display='none';
+    $('dcRestartBtn').style.display='none';
     $('dcResult').style.display='none';
     this._runPhase();
   },
 
+  abort(){
+    if(!this.running) return;
+    this.aborted=true; // _wait が検知して現在のフェーズを打ち切る
+  },
+
+  // 中止フラグで打ち切れる待ち。完走したら true、中止されたら false
+  _wait(ms){
+    return new Promise(res=>{
+      const t0=Date.now();
+      const iv=setInterval(()=>{
+        if(this.aborted){ clearInterval(iv); res(false); }
+        else if(Date.now()-t0>=ms){ clearInterval(iv); res(true); }
+      },40);
+    });
+  },
+
+  // DC用クリック（ノードを保持し、中止時に止められるようにする）
+  _clickAt(time,kind){
+    const o=AU.ctx.createOscillator(), g=AU.ctx.createGain();
+    o.type='square';
+    o.frequency.value=kind==='accent'?2000:1300;
+    const peak=kind==='accent'?0.5:0.3;
+    g.gain.setValueAtTime(0.0001,time);
+    g.gain.exponentialRampToValueAtTime(peak,time+0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001,time+0.045);
+    o.connect(g).connect(AU.master); o.start(time); o.stop(time+0.08);
+    this._clickNodes.push(o);
+  },
+
+  _cleanupPhase(){
+    this._clickNodes.forEach(o=>{ try{o.stop();}catch(e){} });
+    this._clickNodes=[];
+    if(this.mr && this.mr.state!=='inactive'){ try{ this.mr.stop(); }catch(e){} }
+    this.mr=null;
+    if(this._debugHooked){ detector.onDebug=this._origDebug; this._debugHooked=false; this._origDebug=null; }
+  },
+
+  _showAborted(){
+    this.running=false;
+    this._cleanupPhase();
+    this._buf=null;
+    $('dcAbortBtn').style.display='none';
+    $('dcPhaseInfo').style.display='block';
+    $('dcPhaseInfo').innerHTML=`<b>フェーズ ${this.phase+1}/3 で中止しました</b><br>確定済みのフェーズは保持されています。そのフェーズからやり直せます。`;
+    $('dcRetryBtn').textContent=`フェーズ${this.phase+1}をやり直す`;
+    $('dcRetryBtn').style.display='';
+    $('dcRestartBtn').style.display='';
+    $('dcStartBtn').style.display='none';
+  },
+
   async _runPhase(){
     if(!AU.stream){ await ensureMic(); }
+    if(this.aborted){ this._showAborted(); return; }
     const ph=this.PHASES[this.phase];
     const spb=60/ph.bpm;
+    $('dcAbortBtn').style.display='';
 
-    // デバッグコールバックを乗っ取って波形ログを収集
+    // フェーズ別の未確定バッファ（成功時に phaseData へ確定する）
+    const buf={inst:[],spike:[],rise:[],blob:null,chunks:[]};
+    this._buf=buf;
     this._origDebug=detector.onDebug;
+    this._debugHooked=true;
     detector.onDebug=(d)=>{
-      this.instLog.push(d.rms);       // fast RMS
-      this.spikeLog.push(d.spike||0);
-      this.riseLog.push(d.riseScaled||0);
+      buf.inst.push(d.rms);       // fast RMS
+      buf.spike.push(d.spike||0);
+      buf.rise.push(d.riseScaled||0);
     };
 
     $('dcPhaseInfo').style.display='block';
     $('dcPhaseInfo').innerHTML=`<b>フェーズ ${this.phase+1}/3：${ph.label}</b><br>${ph.desc}<br><br>クリックが鳴り始めたら準備してください。`;
+    // 楽譜表示（DCカード内の専用コンテナへ。本体の楽譜欄・LAYOUTには触らない）
+    const sc=$('dcScore'); sc.style.display='block';
+    renderScore(this.PATTERNS[this.phase], null, sc);
 
-    await new Promise(r=>setTimeout(r,300));
+    if(!await this._wait(300)){ this._showAborted(); return; }
 
     // 録音開始
-    const phChunks=[];
     if(window.MediaRecorder && AU.stream){
       const mr=new MediaRecorder(AU.stream);
-      mr.ondataavailable=e=>{ if(e.data.size>0){ phChunks.push(e.data); this.allChunks.push(e.data); } };
+      mr.ondataavailable=e=>{ if(e.data.size>0) buf.chunks.push(e.data); };
       this.mr=mr; mr.start();
     }
 
@@ -1454,34 +1643,50 @@ const DC={
     await ensureCtx();
     const startT=AU.ctx.currentTime+0.5;
     // カウントイン1小節
-    const ciBeats=ph.bpm>=70?4:4;
+    const ciBeats=4;
+    this._clickNodes=[];
     for(let i=0;i<ciBeats+ph.beats;i++){
       const ct=startT+i*spb;
-      click(ct, i<ciBeats?'accent':(i%4===0?'accent':'beat'));
+      this._clickAt(ct, i<ciBeats?'accent':(i%4===0?'accent':'beat'));
     }
 
     const totalSec=(ciBeats+ph.beats)*spb+0.3;
-    await new Promise(r=>setTimeout(r, (startT-AU.ctx.currentTime+totalSec)*1000));
-
-    if(this.mr && this.mr.state!=='inactive') this.mr.stop();
+    const okWait=await this._wait(Math.max(0,(startT-AU.ctx.currentTime+totalSec)*1000));
+    if(this.mr && this.mr.state!=='inactive'){ try{ this.mr.stop(); }catch(e){} }
+    if(!okWait){ this._showAborted(); return; }
     await new Promise(r=>setTimeout(r,200));
+    if(this.aborted){ this._showAborted(); return; }
 
-    if(phChunks.length){
-      this.blobs.push(new Blob(phChunks,{type:phChunks[0].type||'audio/webm'}));
+    // フェーズ成功 → バッファを確定する
+    if(buf.chunks.length){
+      buf.blob=new Blob(buf.chunks,{type:buf.chunks[0].type||'audio/webm'});
+      this.blobs[this.phase]=buf.blob;
+      buf.chunks.forEach(c=>this.allChunks.push(c));
     }
-
-    detector.onDebug=this._origDebug;
+    this.phaseData[this.phase]=buf;
+    this._buf=null;
+    this._cleanupPhase();
     this.phase++;
     if(this.phase<this.PHASES.length){
-      await new Promise(r=>setTimeout(r,500));
+      if(!await this._wait(500)){ this._showAborted(); return; }
       this._runPhase();
     } else {
+      $('dcAbortBtn').style.display='none';
+      $('dcStartBtn').style.display='';
       this._analyze();
     }
   },
 
   _analyze(){
     this.running=false;
+    // 確定済みフェーズ分だけを合算する
+    this.instLog=[]; this.spikeLog=[]; this.riseLog=[];
+    this.phaseData.forEach(d=>{
+      if(!d) return;
+      d.inst.forEach(v=>this.instLog.push(v));
+      d.spike.forEach(v=>this.spikeLog.push(v));
+      d.rise.forEach(v=>this.riseLog.push(v));
+    });
     // 全ログから統計を計算してパラメータ自動調整
     const spikes=this.spikeLog.filter(v=>v>0).sort((a,b)=>a-b);
     const rises =this.riseLog.filter(v=>v>0).sort((a,b)=>a-b);
@@ -1558,6 +1763,14 @@ $('dcStartBtn').onclick=async()=>{
   if(!ok){ toast('マイクが必要です'); return; }
   DC.start();
 };
+$('dcAbortBtn').onclick=()=>DC.abort();
+$('dcRetryBtn').onclick=()=>DC.resume();
+$('dcRestartBtn').onclick=async()=>{
+  const ok=await ensureMic();
+  if(!ok){ toast('マイクが必要です'); return; }
+  DC.start();
+};
+document.addEventListener('visibilitychange',()=>{ if(document.hidden) DC.abort(); });
 $('dcExportBtn').onclick=()=>DC.exportWav();
 
 // ===== デバッグパネル =====
