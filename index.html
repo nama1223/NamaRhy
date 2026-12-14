@@ -1236,8 +1236,12 @@ function measureRecClickOffset(buf, ciBeats, spb){
       if(Math.abs(gap-spb)>spb*0.3) return null; // クリック列らしくない
     }
     const p1=onsets[0];
-    // p1 が1拍分以上なら最初のクリックを録り逃がしたとみなして1拍戻す
-    return p1>=spb*0.9 ? p1-spb : p1;
+    // 録音開始ラグの補正として妥当なのは1拍未満のずれだけ。
+    // ヘッドフォン使用時はクリックが録音に入らず、最初の検出が演奏音
+    // （カウントイン後）になるため、1拍以上なら補正なしとして扱う。
+    // 以前は1拍戻して返していたため、演奏音をクリックと誤認して
+    // 再生が1.5拍目あたりから始まるフライングが起きていた。
+    return p1>=spb*0.9 ? null : p1;
   }catch(e){ return null; }
 }
 let recSrc=null, recGain=null, recClickNodes=[], recEndTimer=null;
