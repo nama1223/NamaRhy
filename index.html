@@ -170,7 +170,7 @@ small.note{display:block;color:var(--sub);font-size:11.5px;margin-top:8px;line-h
         <button class="btn sec" id="goSet">⚙ 設定</button>
       </div>
     </div>
-    <small class="note">カウントインのあとクリックに合わせ、表示された楽譜のリズムで楽器を鳴らします。発音の正確さ（早い／遅い）を色とミリ秒で表示・採点します。<br>※マイクを使うため <b>https または localhost</b> で開いてください。最初に「設定 → キャリブレーション」で端末との誤差を合わせると精度が上がります。<br>タップ練習ではマイクを使わず、画面の TAP パッドを叩いて判定します。</small>
+    <small class="note">カウントインのあとクリックに合わせ、表示された楽譜のリズムで楽器を鳴らします。発音の正確さ（早い／遅い）を色とミリ秒で表示・採点します。<br>※マイクを使うため <b>https または localhost</b> で開いてください。最初に「設定 → キャリブレーション」で端末との誤差を合わせると精度が上がります。<br>クリックがマイクに入ると採点に影響するため、楽器の音で練習する時はイヤホン／ヘッドフォンの使用を推奨します。<br>タップ練習ではマイクを使わず、画面の TAP パッドを叩いて判定します。</small>
   </section>
 
   <!-- ===== TRAIN ===== -->
@@ -412,7 +412,7 @@ const $=id=>document.getElementById(id);
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
 // 判定・再生まわりを変更したら日付.連番を上げる（報告データの版判別用）
-const APP_VERSION='2026-12-14.3';
+const APP_VERSION='2026-12-14.4';
 const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, recPlayAdjMs:0, logs:[] };
 let DB=load();
 function load(){
