@@ -412,7 +412,7 @@ const $=id=>document.getElementById(id);
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
 // 判定・再生まわりを変更したら日付.連番を上げる（報告データの版判別用）
-const APP_VERSION='2026-12-14.4';
+const APP_VERSION='2026-12-14.5';
 const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, recPlayAdjMs:0, logs:[] };
 let DB=load();
 function load(){
@@ -1282,8 +1282,8 @@ $('recPlayBtn').onclick=async()=>{
   // MediaRecorderの実キャプチャ開始ラグで録音全体が遅れて入るため、
   // バッファ内のクリック位置を実測して補正する（推測の固定値は使わない）
   const manualAdj=(DB.recPlayAdjMs||0)/1000;
-  const autoPos=measureRecClickOffset(audioBuf, ci*totalQ, spb);
-  const shift=(autoPos==null?0:autoPos)+manualAdj;
+  const autoPos=null; // クリックが録音に入る前提の自動補正は廃止（ヘッドフォン前提）
+  const shift=manualAdj;
   let playWhen=playStartCtx, bufOffset=shift;
   if(bufOffset<0){ playWhen=playStartCtx-bufOffset; bufOffset=0; } // 負の分は開始時刻を遅らせて吸収
   $('recAdjInfo').textContent='補正: '+(autoPos==null?'自動 検出できず':('自動 '+(autoPos>=0?'+':'')+Math.round(autoPos*1000)+'ms'))+' / 手動 '+(manualAdj>=0?'+':'')+Math.round(manualAdj*1000)+'ms';
