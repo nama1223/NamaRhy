@@ -412,7 +412,7 @@ const $=id=>document.getElementById(id);
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
 // 判定・再生まわりを変更したら日付.連番を上げる（報告データの版判別用）
-const APP_VERSION='2026-12-14.7';
+const APP_VERSION='2026-12-14.8';
 const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, recPlayAdjMs:0, logs:[] };
 let DB=load();
 function load(){
@@ -1024,7 +1024,14 @@ async function startSeq(rhythm,{record,guide,tap},onFinish){
   }
   else { detector.onOnset=null; detector.onPeak=null; }
   try{ if(navigator.wakeLock) SEQ.wake=await navigator.wakeLock.request('screen'); }catch(e){}
-  RES=null; renderScore(rhythm); $('result').classList.remove('on'); $('playhead').style.display='none';
+  RES=null;
+  if(calibM){
+    const beats=Math.max(1,Math.round(rhythm.totalQ));
+    const calibNotes=[]; for(let i=0;i<beats;i++) calibNotes.push({b:i,d:1,m:0,rest:false,calib:true});
+    const disp={...rhythm,measures:rhythm.measures+1,notes:[...calibNotes,...rhythm.notes.map(n=>({...n,b:n.b+rhythm.totalQ,m:n.m+1}))]};
+    SEQ.dispMeasures=disp.measures; renderScore(disp);
+  } else { SEQ.dispMeasures=rhythm.measures; renderScore(rhythm); }
+  $('result').classList.remove('on'); $('playhead').style.display='none';
   setBusy(true); if($('s-train').classList.contains('on'))window.scrollTo(0,0);
   SEQ.timer=setInterval(seqTick,25);
   SEQ.raf=requestAnimationFrame(seqDraw);
@@ -1036,16 +1043,18 @@ function seqTick(){
 }
 function seqDraw(){
   if(!SEQ.running) return;
-  const now=AU.ctx.currentTime, ph=$('playhead'), ci=$('countin'), beat=(now-SEQ.rhythmStart)/SEQ.spb;
-  if(now<SEQ.rhythmStart){
+  const now=AU.ctx.currentTime, ph=$('playhead'), ci=$('countin');
+  const dispStart=SEQ.calibM?SEQ.calibStart:SEQ.rhythmStart;
+  const beat=(now-dispStart)/SEQ.spb;
+  if(now<dispStart){
     ci.style.display='flex'; ph.style.display='none';
-    const n=SEQ.schedule.filter(e=>e.kind!=='guide'&&e.t>now&&e.t<SEQ.rhythmStart).length;
-    ci.textContent=(SEQ.calibM && now>=SEQ.calibStart) ? '校正: 拍ごとに4分音符' : n;
+    const n=SEQ.schedule.filter(e=>e.kind!=='guide'&&e.t>now&&e.t<dispStart).length;
+    ci.textContent=n;
   } else {
     ci.style.display='none';
-    const tot=SEQ.rhythm.measures*LAYOUT.totalQ;
+    const tot=(SEQ.dispMeasures||SEQ.rhythm.measures)*LAYOUT.totalQ;
     if(beat>=0 && beat<=tot && LAYOUT){
-      const m=Math.min(SEQ.rhythm.measures-1,Math.floor(beat/LAYOUT.totalQ)), bx=LAYOUT.boxes[m], inM=(beat-m*LAYOUT.totalQ)/LAYOUT.totalQ;
+      const m=Math.min((SEQ.dispMeasures||SEQ.rhythm.measures)-1,Math.floor(beat/LAYOUT.totalQ)), bx=LAYOUT.boxes[m], inM=(beat-m*LAYOUT.totalQ)/LAYOUT.totalQ;
       const x=bx.x0+PAD*bx.mW+inM*AREA*bx.mW;
       const svg=document.querySelector('#score svg'), scale=(svg?svg.clientWidth:LAYOUT.W)/LAYOUT.W;
       ph.style.display='block';
