@@ -412,7 +412,7 @@ const $=id=>document.getElementById(id);
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
 // 判定・再生まわりを変更したら日付.連番を上げる（報告データの版判別用）
-const APP_VERSION='2026-12-14.5';
+const APP_VERSION='2026-12-14.6';
 const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, recPlayAdjMs:0, logs:[] };
 let DB=load();
 function load(){
@@ -983,22 +983,23 @@ function click(time,kind){
 const SEQ={running:false,record:false,schedule:[],si:0,startT:0,rhythmStart:0,spb:0,endT:0,raf:0,timer:0,events:[],rhythm:null,onFinish:null,wake:null,
   // 録音再生用
   mr:null,mrChunks:[],recBlob:null,recUrl:null,recStart:0,recRhythmOffset:0,tap:false};
-function buildSchedule(rhythm,{guide,countInM=1}){
-  const spb=60/rhythm.bpm, groups=rhythm.groups, totalQ=rhythm.totalQ, measuresAll=countInM+rhythm.measures;
-  const start=AU.ctx.currentTime+0.35, rhythmStart=start+countInM*totalQ*spb, sch=[];
+function buildSchedule(rhythm,{guide,countInM=1,calibM=0}){
+  const spb=60/rhythm.bpm, groups=rhythm.groups, totalQ=rhythm.totalQ, measuresAll=countInM+calibM+rhythm.measures;
+  const start=AU.ctx.currentTime+0.35, calibStart=start+countInM*totalQ*spb, rhythmStart=calibStart+calibM*totalQ*spb, sch=[];
   for(let mi=0;mi<measuresAll;mi++){ let acc=0; for(let gi=0;gi<groups.length;gi++){ sch.push({t:start+(mi*totalQ+acc)*spb, kind:gi===0?'accent':'beat'}); acc+=groups[gi]; } }
   if(guide) rhythm.notes.forEach(n=>{ if(!n.rest) sch.push({t:rhythmStart+n.b*spb, kind:'guide'}); });
   sch.sort((a,b)=>a.t-b.t);
-  return {sch,start,rhythmStart,spb,endT:start+measuresAll*totalQ*spb+0.7};
+  return {sch,start,calibStart,rhythmStart,spb,endT:start+measuresAll*totalQ*spb+0.7};
 }
 async function startSeq(rhythm,{record,guide,tap},onFinish){
   if(SEQ.running) return;
   const ok = record? await ensureMic() : (await ensureCtx(),true);
   if(record && !ok) return;
   const ci = DB.countIn || 1;
-  const b=buildSchedule(rhythm,{guide,countInM:ci});
+  const calibM = (record && !tap) ? 1 : 0; // 課題前に校正小節（4分音符を拍ごとに演奏）
+  const b=buildSchedule(rhythm,{guide,countInM:ci,calibM});
   Object.assign(SEQ,{running:true,record,schedule:b.sch,si:0,startT:b.start,rhythmStart:b.rhythmStart,spb:b.spb,endT:b.endT,events:[],rhythm,onFinish,
-    mr:null,mrChunks:[],recBlob:null,recUrl:null,recStart:b.start,recRhythmOffset:b.rhythmStart-b.start,tap:!!tap});
+    mr:null,mrChunks:[],recBlob:null,recUrl:null,recStart:b.start,recRhythmOffset:b.rhythmStart-b.start,tap:!!tap,calibM,calibStart:b.calibStart,takeCalib:null});
   if(record){ detector.reset(); detector.onOnset=t=>SEQ.events.push({onset:t,peak:null}); detector.onPeak=t=>{ for(let i=SEQ.events.length-1;i>=0;i--){ if(SEQ.events[i].peak===null){SEQ.events[i].peak=t;break;} } };
     // MediaRecorder：クリック開始（b.start）のちょうどに合わせてスタート
     // b.start = AU.ctx.currentTime + 0.35 なので、その分だけ遅らせて録音開始
@@ -1039,7 +1040,7 @@ function seqDraw(){
   if(now<SEQ.rhythmStart){
     ci.style.display='flex'; ph.style.display='none';
     const n=SEQ.schedule.filter(e=>e.kind!=='guide'&&e.t>now&&e.t<SEQ.rhythmStart).length;
-    ci.textContent=n;
+    ci.textContent=(SEQ.calibM && now>=SEQ.calibStart) ? '校正: 拍ごとに4分音符' : n;
   } else {
     ci.style.display='none';
     const tot=SEQ.rhythm.measures*LAYOUT.totalQ;
@@ -1067,6 +1068,23 @@ function finishSeq(){
 }
 function stopSeq(){ if(SEQ.running){ SEQ.onFinish=null; finishSeq(); } }
 
+// 校正小節の演奏から、そのテイクの遅れ（秒）を推定する。
+// 拍ごとの期待時刻に最も近い検出との差の中央値。2音以上取れた時だけ採用。
+function estimateTakeCalib(events, calibStart, totalQ, spb, mode){
+  const beats=Math.max(1,Math.round(totalQ));
+  const det=events.map(e=>mode==='peak'?(e.peak??e.onset):e.onset).filter(v=>v!=null).sort((a,b)=>a-b);
+  const used=new Set(), diffs=[];
+  // 遅れが半拍を超える場合があるため、窓は「少し早い〜ほぼ1拍遅い」まで取る
+  for(let i=0;i<beats;i++){
+    const exp=calibStart+i*spb;
+    let best=null,bd=Infinity;
+    det.forEach((v,j)=>{ if(used.has(j))return; const d=v-exp; if(d>=-spb*0.25 && d<=spb*0.85 && Math.abs(d-0.2)<bd){bd=Math.abs(d-0.2);best=j;} });
+    if(best!=null){ used.add(best); diffs.push(det[best]-exp); }
+  }
+  if(diffs.length<2) return null;
+  diffs.sort((a,b)=>a-b);
+  return diffs[Math.floor(diffs.length/2)];
+}
 function scoreTake(rhythm, events, rhythmStart, spb, mode, calib){
   const off=(typeof calib==='number')?calib:0;
   const exp=rhythm.notes.filter(n=>!n.rest).map(n=>({t:rhythmStart+n.b*spb}));
@@ -1275,7 +1293,7 @@ $('recPlayBtn').onclick=async()=>{
   }catch(e){ toast('録音の再生に失敗しました'); return; }
 
   const rhythm=CUR, spb=LAST.spb, totalQ=rhythm.totalQ, groups=rhythm.groups, measures=rhythm.measures;
-  const ci=DB.countIn||1;
+  const ci=(DB.countIn||1)+1; // 校正小節ぶんを含む
   const playStartCtx = AU.ctx.currentTime + 0.08;
 
   // 演奏音をBufferSourceNodeで再生（AudioContextに乗るので完全同期）
@@ -1320,7 +1338,7 @@ $('recPlayBtn').onclick=async()=>{
   const dur=(ci+measures)*totalQ*spb;
   recEndTimer=setTimeout(stopRecPlay, Math.max(500,(playStartCtx-AU.ctx.currentTime+dur-manualAdj+0.5)*1000));
 };
-$('playBtn').onclick=async()=>{ if(!CUR)return; const tapMode=(DB.input||'mic')==='tap'; await startSeq(CUR,{record:!tapMode,guide:DB.guide,tap:tapMode},()=>{ LAST={events:SEQ.events.slice(),rhythmStart:SEQ.rhythmStart,spb:SEQ.spb}; applyResult(true); }); };
+$('playBtn').onclick=async()=>{ if(!CUR)return; const tapMode=(DB.input||'mic')==='tap'; await startSeq(CUR,{record:!tapMode,guide:DB.guide,tap:tapMode},()=>{ LAST={events:SEQ.events.slice(),rhythmStart:SEQ.rhythmStart,spb:SEQ.spb,takeCalib:(SEQ.calibM?estimateTakeCalib(SEQ.events,SEQ.calibStart,CUR.totalQ,SEQ.spb,DB.mode):null)}; applyResult(true); }); };
 const tapPadEl=$('tapPad');
 const scoreboxEl=document.querySelector('.scorebox');
 const regTap=()=>{ if(!SEQ.running||!SEQ.tap) return false; const t=AU.ctx?AU.ctx.currentTime:0; SEQ.events.push({onset:t,peak:t}); return true; };
@@ -1331,7 +1349,8 @@ document.querySelectorAll('#modeSeg button').forEach(b=>b.onclick=()=>{ DB.mode=
 $('guideTog').onchange=e=>{ DB.guide=e.target.checked; save(); };
 
 function applyResult(saveLog){
-  const R=scoreTake(CUR,LAST.events,LAST.rhythmStart,LAST.spb,DB.mode,(DB.input||'mic')==='tap'?(DB.tapCalib||0):DB.calib);
+  const effCalib=(DB.input||'mic')==='tap'?(DB.tapCalib||0):(LAST.takeCalib!=null?LAST.takeCalib:DB.calib);
+  const R=scoreTake(CUR,LAST.events,LAST.rhythmStart,LAST.spb,DB.mode,effCalib);
   LASTR=R; RES=R.per; renderScore(CUR,R.per);
   $('rScore').textContent=R.score; $('rScore').style.color = R.score>=85?'var(--ok)':R.score>=55?'var(--warn)':'var(--late)';
   $('rGrade').textContent=grade(R.score);
@@ -1376,7 +1395,7 @@ $('fbSend').onclick=async()=>{
     try{ const tr=AU.stream&&AU.stream.getAudioTracks()[0]; if(tr&&tr.getSettings){ const st=tr.getSettings(); mic={sampleRate:st.sampleRate,channelCount:st.channelCount,echoCancellation:st.echoCancellation,noiseSuppression:st.noiseSuppression,autoGainControl:st.autoGainControl}; } }catch(e){}
     const payload={ token:FB_TOKEN, audioMime:SEQ.recBlob.type||'audio/webm', audioB64:b64,
       meta:{ instrument:inst, comment:$('fbComment').value.trim(), appVersion:APP_VERSION, device:navigator.userAgent, sentAt:new Date().toISOString(), mic:mic,
-        detection:{mode:DB.mode,calib:DB.calib,sens:DB.sens,instrument:DB.instrument,countIn:DB.countIn,recPlayAdjMs:DB.recPlayAdjMs||0,ctxSampleRate:AU.ctx?AU.ctx.sampleRate:null,baseLatency:AU.ctx?AU.ctx.baseLatency:null,outputLatency:AU.ctx?AU.ctx.outputLatency:null} },
+        detection:{mode:DB.mode,calib:DB.calib,sens:DB.sens,instrument:DB.instrument,countIn:DB.countIn,recPlayAdjMs:DB.recPlayAdjMs||0,ctxSampleRate:AU.ctx?AU.ctx.sampleRate:null,baseLatency:AU.ctx?AU.ctx.baseLatency:null,outputLatency:AU.ctx?AU.ctx.outputLatency:null,takeCalib:LAST.takeCalib} },
       score:{ rhythm:{id:CUR.id,level:CUR.level,bpm:CUR.bpm,sig:CUR.sig,measures:CUR.measures,totalQ:CUR.totalQ,notes:CUR.notes},
         events:LAST.events, rhythmStart:LAST.rhythmStart, spb:LAST.spb,
         summary:{level:CUR.level,bpm:CUR.bpm,score:LASTR.score,hitRate:LASTR.hitRate,miss:LASTR.n-LASTR.hit,extra:LASTR.extra,avgAbs:LASTR.avgAbs,avgSigned:LASTR.avgSigned},
