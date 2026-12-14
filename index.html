@@ -411,6 +411,8 @@ const $=id=>document.getElementById(id);
 
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
+// 判定・再生まわりを変更したら日付.連番を上げる（報告データの版判別用）
+const APP_VERSION='2026-12-14.2';
 const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, recPlayAdjMs:0, logs:[] };
 let DB=load();
 function load(){
@@ -1373,8 +1375,8 @@ $('fbSend').onclick=async()=>{
     let mic={};
     try{ const tr=AU.stream&&AU.stream.getAudioTracks()[0]; if(tr&&tr.getSettings){ const st=tr.getSettings(); mic={sampleRate:st.sampleRate,channelCount:st.channelCount,echoCancellation:st.echoCancellation,noiseSuppression:st.noiseSuppression,autoGainControl:st.autoGainControl}; } }catch(e){}
     const payload={ token:FB_TOKEN, audioMime:SEQ.recBlob.type||'audio/webm', audioB64:b64,
-      meta:{ instrument:inst, comment:$('fbComment').value.trim(), appVersion:'NamaRhy-web', device:navigator.userAgent, sentAt:new Date().toISOString(), mic:mic,
-        detection:{mode:DB.mode,calib:DB.calib,sens:DB.sens,instrument:DB.instrument} },
+      meta:{ instrument:inst, comment:$('fbComment').value.trim(), appVersion:APP_VERSION, device:navigator.userAgent, sentAt:new Date().toISOString(), mic:mic,
+        detection:{mode:DB.mode,calib:DB.calib,sens:DB.sens,instrument:DB.instrument,countIn:DB.countIn,recPlayAdjMs:DB.recPlayAdjMs||0} },
       score:{ rhythm:{id:CUR.id,level:CUR.level,bpm:CUR.bpm,sig:CUR.sig,measures:CUR.measures,totalQ:CUR.totalQ,notes:CUR.notes},
         events:LAST.events, rhythmStart:LAST.rhythmStart, spb:LAST.spb,
         summary:{level:CUR.level,bpm:CUR.bpm,score:LASTR.score,hitRate:LASTR.hitRate,miss:LASTR.n-LASTR.hit,extra:LASTR.extra,avgAbs:LASTR.avgAbs,avgSigned:LASTR.avgSigned},
