@@ -412,7 +412,7 @@ const $=id=>document.getElementById(id);
 /* ---------- 保存データ ---------- */
 const SKEY='namaRhy.v1';
 // 判定・再生まわりを変更したら日付.連番を上げる（報告データの版判別用）
-const APP_VERSION='2026-12-14.6';
+const APP_VERSION='2026-12-14.7';
 const DEF={ calib:0, sens:5, guide:false, mode:'onset', level:5, micId:'', countIn:1, instrument:'generic', input:'mic', tapCalib:0, recPlayAdjMs:0, logs:[] };
 let DB=load();
 function load(){
@@ -1079,7 +1079,7 @@ function estimateTakeCalib(events, calibStart, totalQ, spb, mode){
     const exp=calibStart+i*spb;
     let best=null,bd=Infinity;
     det.forEach((v,j)=>{ if(used.has(j))return; const d=v-exp; if(d>=-spb*0.25 && d<=spb*0.85 && Math.abs(d-0.2)<bd){bd=Math.abs(d-0.2);best=j;} });
-    if(best!=null){ used.add(best); diffs.push(det[best]-exp); }
+    if(best!=null){ used.add(best); if(i>0) diffs.push(det[best]-exp); } // 1拍目は予知が要るので推定から除外
   }
   if(diffs.length<2) return null;
   diffs.sort((a,b)=>a-b);
